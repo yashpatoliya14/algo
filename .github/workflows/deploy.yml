@@ -41,11 +41,12 @@ jobs:
     env:
       # Repository SECRETS (Settings → Secrets and variables → Actions → Secrets tab).
       # Non-sensitive values are also accepted from the Variables tab.
-      VPS_HOST: ${{ secrets.VPS_HOST || vars.VPS_HOST }}
-      VPS_USER: ${{ secrets.VPS_USERNAME || vars.VPS_USERNAME }}
-      VPS_PORT: ${{ secrets.VPS_PORT || vars.VPS_PORT || '22' }}
-      VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS || vars.VPS_KNOWN_HOSTS }}
-      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      # Both VPS_* and the older VM_* secret names are accepted.
+      VPS_HOST: ${{ secrets.VPS_HOST || secrets.VM_HOST || vars.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USERNAME || secrets.VM_USERNAME || secrets.VM_USER || vars.VPS_USERNAME }}
+      VPS_PORT: ${{ secrets.VPS_PORT || secrets.VM_PORT || vars.VPS_PORT || '22' }}
+      VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS || secrets.VM_KNOWN_HOSTS || vars.VPS_KNOWN_HOSTS }}
+      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY || secrets.VM_SSH_KEY }}
       # Optional repository VARIABLE: folder of the clone on the VPS (default ~/algo)
       APP_DIR: ${{ vars.VPS_APP_DIR || '~/algo' }}
     steps:
@@ -56,10 +57,10 @@ jobs:
           VPS_HOST="$(clean "$VPS_HOST")"; VPS_USER="$(clean "$VPS_USER")"; VPS_PORT="$(clean "$VPS_PORT")"
 
           missing=()
-          [ -n "$VPS_HOST" ]        || missing+=(VPS_HOST)
-          [ -n "$VPS_USER" ]        || missing+=(VPS_USERNAME)
-          [ -n "$VPS_SSH_KEY" ]     || missing+=(VPS_SSH_KEY)
-          [ -n "$VPS_KNOWN_HOSTS" ] || missing+=(VPS_KNOWN_HOSTS)
+          [ -n "$VPS_HOST" ]        || missing+=("VPS_HOST (or VM_HOST)")
+          [ -n "$VPS_USER" ]        || missing+=("VPS_USERNAME")
+          [ -n "$VPS_SSH_KEY" ]     || missing+=("VPS_SSH_KEY (or VM_SSH_KEY)")
+          [ -n "$VPS_KNOWN_HOSTS" ] || missing+=("VPS_KNOWN_HOSTS")
           if [ ${#missing[@]} -gt 0 ]; then
             echo "::error::GitHub Actions cannot see these secrets: ${missing[*]}"
             echo "Add them in: Settings → Secrets and variables → Actions → 'Secrets' tab → 'New repository secret'."
