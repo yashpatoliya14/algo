@@ -38,30 +38,71 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # Repository SECRETS (Settings → Secrets and variables → Actions → Secrets tab).
+      # Non-sensitive values are also accepted from the Variables tab.
+      VPS_HOST: ${{ secrets.VPS_HOST || vars.VPS_HOST }}
+      VPS_USER: ${{ secrets.VPS_USERNAME || vars.VPS_USERNAME }}
+      VPS_PORT: ${{ secrets.VPS_PORT || vars.VPS_PORT || '22' }}
+      VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS || vars.VPS_KNOWN_HOSTS }}
+      VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+      # Optional repository VARIABLE: folder of the clone on the VPS (default ~/algo)
+      APP_DIR: ${{ vars.VPS_APP_DIR || '~/algo' }}
     steps:
+      - name: Validate deploy settings
+        run: |
+          # Trim spaces / Windows line endings that sneak in when pasting.
+          clean() { printf '%s' "$1" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
+          VPS_HOST="$(clean "$VPS_HOST")"; VPS_USER="$(clean "$VPS_USER")"; VPS_PORT="$(clean "$VPS_PORT")"
+
+          missing=()
+          [ -n "$VPS_HOST" ]        || missing+=(VPS_HOST)
+          [ -n "$VPS_USER" ]        || missing+=(VPS_USERNAME)
+          [ -n "$VPS_SSH_KEY" ]     || missing+=(VPS_SSH_KEY)
+          [ -n "$VPS_KNOWN_HOSTS" ] || missing+=(VPS_KNOWN_HOSTS)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::GitHub Actions cannot see these secrets: ${missing[*]}"
+            echo "Add them in: Settings → Secrets and variables → Actions → 'Secrets' tab → 'New repository secret'."
+            echo "Not under 'Variables' (except non-secret ones), and not as Environment secrets. Names are case-sensitive."
+            exit 1
+          fi
+          case "$VPS_HOST" in
+            *@*|*" "*|ssh*) echo "::error::VPS_HOST must be only the IP or hostname (e.g. 203.0.113.10), not 'user@ip' or an ssh command."; exit 1;;
+          esac
+          case "$VPS_PORT" in
+            ''|*[!0-9]*) echo "::error::VPS_PORT must be a number (e.g. 22)."; exit 1;;
+          esac
+
+          # Persist cleaned values for the next steps.
+          { echo "TARGET_HOST=$VPS_HOST"; echo "TARGET_USER=$VPS_USER"; echo "TARGET_PORT=$VPS_PORT"; } >> "$GITHUB_ENV"
+          echo "Deploy target: user=$VPS_USER port=$VPS_PORT dir=$APP_DIR (host hidden)"
+
       - name: Set up SSH key and known host
-        env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' "$VPS_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
 
+          if ! ssh-keygen -y -f ~/.ssh/deploy_key >/dev/null 2>&1; then
+            echo "::error::VPS_SSH_KEY is not a valid private key (or has a passphrase). Paste the WHOLE private key file, including the BEGIN/END lines."
+            exit 1
+          fi
+          lookup="$TARGET_HOST"; [ "$TARGET_PORT" = "22" ] || lookup="[$TARGET_HOST]:$TARGET_PORT"
+          if ! ssh-keygen -F "$lookup" -f ~/.ssh/known_hosts >/dev/null; then
+            echo "::error::VPS_KNOWN_HOSTS has no entry for $( [ "$TARGET_PORT" = "22" ] && echo 'YOUR_VPS_IP' || echo '[YOUR_VPS_IP]:PORT' )."
+            echo "Expected format:  <same value as VPS_HOST> ssh-ed25519 AAAA...   (for a custom port: [IP]:PORT ssh-ed25519 AAAA...)"
+            exit 1
+          fi
+          echo "SSH key and known_hosts look good."
+
       - name: Run deploy.sh on the VPS
-        env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USERNAME }}
-          VPS_PORT: ${{ secrets.VPS_PORT }}
-          # Optional repository VARIABLE (not secret) VPS_APP_DIR; defaults to ~/algo
-          APP_DIR: ${{ vars.VPS_APP_DIR || '~/algo' }}
         run: |
-          ssh -i ~/.ssh/deploy_key -p "${VPS_PORT:-22}" \
+          ssh -i ~/.ssh/deploy_key -p "$TARGET_PORT" \
             -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 \
             -o ServerAliveInterval=30 \
-            "$VPS_USER@$VPS_HOST" \
+            "$TARGET_USER@$TARGET_HOST" \
             "set -e; cd $APP_DIR; if [ ! -f deploy.sh ]; then git pull --ff-only origin main; fi; BRANCH=main bash deploy.sh"
 
       - name: Remove SSH key
