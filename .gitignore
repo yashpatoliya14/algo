@@ -1,4 +1,4 @@
 node_modules/
 .env
-data/
-KILL_SWITCH
+/data/
+/KILL_SWITCH
