@@ -30,6 +30,13 @@ describe('Notifier', () => {
     expect(sentBodies(fetch)[0]).toMatchObject({ text: '<b>LONG Opened</b>', parse_mode: 'HTML' });
   });
 
+  it('sends to every chat in a comma-separated TELEGRAM_CHAT_ID', async () => {
+    const fetch = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', fetch);
+    await new Notifier('T', '111, 222,-1003').report('<b>Status</b>', 'status');
+    expect(sentBodies(fetch).map((b) => b.chat_id)).toEqual(['111', '222', '-1003']);
+  });
+
   it('the same alert is sent at most once per 30 minutes', async () => {
     const fetch = vi.fn(async () => new Response('{}'));
     vi.stubGlobal('fetch', fetch);

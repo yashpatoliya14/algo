@@ -3,8 +3,8 @@
  *
  * Checks the Telegram setup from .env and sends one test message:
  *   1. TELEGRAM_BOT_TOKEN is valid (getMe → bot name)
- *   2. TELEGRAM_CHAT_ID is set (if not, lists chat IDs of people who messaged the bot)
- *   3. A test message reaches the chat (explains 400 / 403 / 429 errors)
+ *   2. Lists chats that messaged the bot (to find a new person's or group's chat ID)
+ *   3. A test message reaches EVERY chat in TELEGRAM_CHAT_ID (comma-separated; explains 400 / 403 / 429)
  */
 import { config } from '../config/index.js';
 
@@ -33,32 +33,44 @@ async function main() {
   if (me.status !== 200) done(false, `Token rejected (HTTP ${me.status}: ${me.data.description ?? ''}). Copy it again from @BotFather.`);
   console.log(`✔ Token OK — bot @${me.data.result.username}`);
 
-  if (!config.TELEGRAM_CHAT_ID) {
-    const upd = await call('getUpdates');
-    const chats = new Map<string, string>();
-    for (const u of upd.data.result ?? []) {
-      const c = u.message?.chat ?? u.channel_post?.chat;
-      if (c) chats.set(String(c.id), c.username ?? c.title ?? c.first_name ?? '');
-    }
-    if (!chats.size) done(false, `TELEGRAM_CHAT_ID is empty. Send any message to @${me.data.result.username}, then run this again.`);
-    console.log('Chats that messaged the bot:');
-    for (const [id, name] of chats) console.log(`  ${id}  ${name}`);
-    done(false, 'Put your chat ID in .env as TELEGRAM_CHAT_ID, then run this again.');
+  // Everyone who recently messaged the bot: this is how you find a new person's (or group's) chat ID.
+  const upd = await call('getUpdates');
+  const seen = new Map<string, string>();
+  for (const u of upd.data.result ?? []) {
+    const c = u.message?.chat ?? u.channel_post?.chat ?? u.my_chat_member?.chat;
+    if (c) seen.set(String(c.id), `${c.type} ${c.username ? '@' + c.username : (c.title ?? c.first_name ?? '')}`);
+  }
+  const configured = config.TELEGRAM_CHAT_ID.split(',').map((c) => c.trim()).filter(Boolean);
+  if (seen.size) {
+    console.log('Chats that recently messaged the bot:');
+    for (const [id, who] of seen) console.log(`  ${id.padEnd(16)} ${who}${configured.includes(id) ? '   ← in .env' : ''}`);
+  }
+  if (!configured.length) {
+    done(false, `TELEGRAM_CHAT_ID is empty. Send any message to @${me.data.result.username}, run this again, and copy your ID into .env.`);
   }
 
-  const sent = await call('sendMessage', {
-    chat_id: config.TELEGRAM_CHAT_ID,
-    text: `ℹ️ [Supertrend] Telegram test OK (${config.MODE} mode). Bot updates will arrive here.`,
-  });
-  if (sent.status === 200) done(true, `Test message sent to chat ${config.TELEGRAM_CHAT_ID}. Check Telegram.`);
-  const why = sent.data.description ?? '';
-  if (sent.status === 429) {
-    const min = Math.ceil((sent.data.parameters?.retry_after ?? 0) / 60);
-    done(false, `Telegram rate limit: sending blocked for about ${min} min (too many messages earlier). Try again later.`);
+  let failed = 0;
+  for (const chatId of configured) {
+    const sent = await call('sendMessage', {
+      chat_id: chatId,
+      text: `✅ <b>Supertrend</b> — Telegram test OK (${config.MODE.toUpperCase()}). Bot updates will arrive here.`,
+      parse_mode: 'HTML',
+    });
+    const why = sent.data.description ?? '';
+    if (sent.status === 200) {
+      console.log(`✔ Chat ${chatId}: test message sent`);
+      continue;
+    }
+    failed++;
+    if (sent.status === 429) {
+      const min = Math.ceil((sent.data.parameters?.retry_after ?? 0) / 60);
+      done(false, `Telegram rate limit: sending blocked for about ${min} min (too many messages earlier). Try again later.`);
+    }
+    if (sent.status === 400) console.log(`✖ Chat ${chatId}: not found (${why}). That person must open @${me.data.result.username} and press Start.`);
+    else if (sent.status === 403) console.log(`✖ Chat ${chatId}: the bot can't message them (${why}). They must press Start (or unblock the bot).`);
+    else console.log(`✖ Chat ${chatId}: HTTP ${sent.status} ${why}`);
   }
-  if (sent.status === 400) done(false, `Chat not found (${why}). Check TELEGRAM_CHAT_ID and send /start to the bot.`);
-  if (sent.status === 403) done(false, `The bot can't message you (${why}). Open the bot in Telegram and press Start.`);
-  done(false, `Send failed: HTTP ${sent.status} ${why}`);
+  done(failed === 0, failed ? `${failed} of ${configured.length} chat(s) failed.` : `All ${configured.length} chat(s) OK. Check Telegram.`);
 }
 
 main().catch((err) => done(false, `Telegram unreachable: ${(err as Error).message}`));
