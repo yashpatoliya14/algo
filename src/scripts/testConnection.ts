@@ -46,7 +46,10 @@ function authHint(err: unknown): string {
   if (code.includes('expired')) return 'Signature expired — your PC clock is off. Sync Windows time (Settings → Time → Sync now).';
   if (code.includes('signature')) return 'Signature mismatch — check DELTA_API_SECRET (no spaces/quotes).';
   if (code.includes('key') || err.status === 401)
-    return `Invalid API key — make sure the key was created on ${config.DELTA_ENV === 'testnet' ? 'TESTNET' : 'PRODUCTION (india.delta.exchange)'} and matches DELTA_ENV.`;
+    return (
+      `Delta does not know this API key: it was deleted/regenerated, not activated, copied wrong, or made on another site. ` +
+      `Create a new key on ${config.DELTA_ENV === 'testnet' ? 'TESTNET (testnet.delta.exchange, India)' : 'india.delta.exchange'} and put key + secret in .env.`
+    );
   if (err.status === 403) return 'Key lacks permission — enable "Read Data" (and "Trading" for live mode).';
   return '';
 }

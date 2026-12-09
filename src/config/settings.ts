@@ -30,7 +30,7 @@ export const settings = {
   ST_WARMUP_CANDLES: 200,
   ST_ENTER_ON_START: true, // flat at startup → open in the CURRENT trend now (not if this trend was already traded)
   ST_FUTURE_SYMBOL: 'BTCUSD', // perpetual future traded and watched for the stop
-  ST_CONTRACTS: 1, // future contracts (0.001 BTC each); the option quantity matches it
+  ST_CONTRACTS: 1, // lots of the future (1 lot = 0.001 BTC); the option lots match it. LOTS in .env overrides this.
   ST_STRIKE_STEPS: 0, // 0 = ATM, 1 = one strike OTM, …
   ST_MIN_MINUTES_TO_EXPIRY: 60, // "0DTE" = nearest expiry with at least this much time left
   ST_ROLL_MINUTES: 10, // buy the option back this long before expiry…
@@ -44,7 +44,8 @@ export const settings = {
   ST_EXCHANGE_STOP_BUFFER_PCT: 0.002, // 0.2% beyond the break-even (~100 points at 50k)
   ST_EXCHANGE_STOP_TRIGGER: 'mark_price', // mark_price | last_traded_price | spot_price
 
-  ST_TG_HOURLY_STATUS: true, // Telegram report after every candle: Supertrend, position, stops, open P&L
+  // Telegram gets: bot started, position opened, position closed, a status report every N hours, and alerts.
+  TG_STATUS_EVERY_HOURS: 2, // status report (Supertrend, position, stops, open P&L) every N hours; 0 = off
 
   // Backtest (npm run backtest)
   ST_BT_IV: 0.6, // constant IV for Black-Scholes option prices

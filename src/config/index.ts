@@ -58,7 +58,7 @@ const schema = z
     ST_EXCHANGE_STOP: bool,
     ST_EXCHANGE_STOP_BUFFER_PCT: num,
     ST_EXCHANGE_STOP_TRIGGER: z.enum(['mark_price', 'last_traded_price', 'spot_price']),
-    ST_TG_HOURLY_STATUS: bool,
+    TG_STATUS_EVERY_HOURS: int.min(0),
 
     ST_BT_IV: num,
     ST_BT_STRIKE_STEP: num,
@@ -69,7 +69,8 @@ const schema = z
   .refine((c) => c.ST_WARMUP_CANDLES >= c.ST_ATR_PERIOD * 10, {
     message: 'ST_WARMUP_CANDLES should be at least 10x ST_ATR_PERIOD (ATR smoothing needs history)',
   })
-  .refine((c) => c.ST_STRIKE_STEPS >= 0 && c.ST_FACTOR > 0, { message: 'ST_STRIKE_STEPS >= 0 and ST_FACTOR > 0' })
+  .refine((c) => c.ST_CONTRACTS >= 1, { message: 'LOTS (ST_CONTRACTS) must be a whole number >= 1' })
+  .refine((c) => c.ST_STRIKE_STEPS >= 0 && c.ST_FACTOR > 0,{ message: 'ST_STRIKE_STEPS >= 0 and ST_FACTOR > 0' })
   .refine((c) => c.ST_EXCHANGE_STOP_BUFFER_PCT >= 0 && c.ST_EXCHANGE_STOP_BUFFER_PCT < 0.05, {
     message: 'ST_EXCHANGE_STOP_BUFFER_PCT must be in [0, 0.05)',
   })
@@ -89,7 +90,10 @@ function cleanEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 }
 
 function load() {
-  const parsed = schema.safeParse({ ...settings, ...cleanEnv(process.env) });
+  const env = cleanEnv(process.env);
+  // LOTS in .env = trade size (1 lot = 1 BTCUSD contract = 0.001 BTC); same as ST_CONTRACTS.
+  if (env.LOTS !== undefined) env.ST_CONTRACTS = env.LOTS;
+  const parsed = schema.safeParse({ ...settings, ...env });
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((i) => `  - ${i.path.join('.') || 'config'}: ${i.message}`)

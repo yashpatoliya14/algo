@@ -73,21 +73,18 @@ Two things to know:
 
 ## 2.2 Telegram updates
 
-Every event goes to Telegram (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`), labelled `[Supertrend]`, with ℹ️ info, ⚠️ warning or 🚨 error:
+Telegram (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`) gets only formatted summaries ([src/engine/reports.ts](src/engine/reports.ts)), times in IST:
 
-| When | Message |
-|---|---|
-| Start | Settings (mode, size, strike, stops), LIVE warning, restored position, startup check result |
-| Every closed candle (hourly) | Close, Supertrend line and trend, flip or none; position, entry vs now, option sold vs now, break-even stop, Delta stop, rolls, premium, open P&L. Turn off with `ST_TG_HOURLY_STATUS: false` in `src/config/settings.ts`. |
-| Flip | The flip, "opening…", **each order fill** (future, option), Delta stop placed, OPENED summary |
-| Same-direction flip | "already open, nothing to do" |
-| Stop at break-even / reversal | "closing…", Delta stop cancelled, each fill, CLOSED with P&L |
-| Delta stop fired | Fired price, option buy-back fill, CLOSED as `EXCHANGE_STOP` |
-| Roll before expiry | Buy-back fill, new option fill, new break-even, Delta stop moved |
-| Problems | Trade skipped (no liquid strike, kill switch), order not filled, leg unwound, **UNWIND FAILED – check manually**, Delta stop could not be placed/edited, position mismatch → HALTED, bot crash |
-| Stop | "bot stopping" (pm2 restart or shutdown) |
+| Message | When | Content |
+|---|---|---|
+| 🚀 Algo Started | Bot start / restart | Mode, signal, size in lots, strike, stops, update interval, account check, restored position or "checking the current trend" |
+| 🟢/🔴 Opened | A position opens (flip or start-up entry) | Signal, future and option fills, option expiry, premium, break-even stop, Delta stop |
+| 📊 Status Update | Every `TG_STATUS_EVERY_HOURS` (default 2, 0 = off) | Price, Supertrend line and trend; position, now vs entry, option sold vs now, both stops, premium, rolls, open P&L; all-trades total |
+| ✅/❌ Closed | A position closes (stop, Delta stop, reversal) | Reason, future entry → exit, premium, rolls, P&L, time held, all-trades total, what happens next |
+| 🚨 Alert | Something needs you | Failed order or unwind, bot HALTED, Delta stop could not be placed, API key rejected, crash. The same alert at most once per 30 min |
 
-Only the 10-second monitor checks themselves are log-only (6 per minute would flood the chat).
+Everything else (each fill, rolls, stop moves, start-up checks) is written to the log only (`pm2 logs supertrend-bot`).
+If Delta rejects the API key at startup the bot does not crash-loop (which flooded Telegram before): it alerts and retries every 5 min.
 
 ## 3. Code map
 

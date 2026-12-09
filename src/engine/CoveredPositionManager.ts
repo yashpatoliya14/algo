@@ -19,6 +19,7 @@ import { logger } from '../utils/logger.js';
 import type { Notifier } from '../utils/notifier.js';
 import { fmtTime } from '../utils/time.js';
 import type { LegSpec, OrderExecutor } from './OrderExecutor.js';
+import { closedReport, openedReport, tradeTotals, type PositionSnapshot } from './reports.js';
 
 const KILL_SWITCH_FILE = 'KILL_SWITCH';
 /** After a failed roll, how long to wait before trying to sell an option again. */
@@ -125,7 +126,7 @@ export class CoveredPositionManager {
       return;
     }
     if (pos && !(await this.closePosition('REVERSAL'))) return;
-    await this.open(signal, candleTime);
+    await this.open(signal, candleTime, `Supertrend flip ${signal === 'BUY' ? 'UP' : 'DOWN'}`);
   }
 
   /**
@@ -147,10 +148,10 @@ export class CoveredPositionManager {
     }
     await this.notify.info(`Start-up entry: Supertrend is ${trend} since ${since} → opening ${directionFor(signal)} now.`);
     this.state.lastSignal = signal;
-    return this.open(signal, sinceSec);
+    return this.open(signal, sinceSec, `Trend ${trend} at start-up`);
   }
 
-  async open(signal: Signal, candleTime: number): Promise<boolean> {
+  async open(signal: Signal, candleTime: number, why = `Supertrend ${signal}`): Promise<boolean> {
     if (fs.existsSync(KILL_SWITCH_FILE)) {
       await this.notify.warn(`KILL_SWITCH file present — not opening a ${signal} position.`);
       return false;
@@ -223,7 +224,8 @@ export class CoveredPositionManager {
     this.save();
     await this.placeExchangeStop(pos);
 
-    await this.notify.info(
+    await this.notify.report(
+      openedReport(this.cfg, pos, why),
       `OPENED ${direction}: ${futSpec.side} ${futSize}x ${futSpec.symbol} @ ${futFill.avgPrice} + ` +
         `SELL ${optSize}x ${opt.symbol} @ ${optFill.avgPrice} (premium ${usd(pos.premiumUsd)}, exp ${fmtTime(opt.expiry)}) | ` +
         `SL at break-even ${pos.stopLevel?.toFixed(1) ?? 'none'}` +
@@ -336,6 +338,8 @@ export class CoveredPositionManager {
         if (st?.state === 'closed') {
           futureExit = st.avgPrice;
           reason = 'EXCHANGE_STOP';
+        } else {
+          await this.notify.info(`Delta stop order ${pos.stopOrderId} (${pos.exchangeStop}) cancelled.`);
         }
         pos.stopOrderId = null;
         this.save();
@@ -360,7 +364,7 @@ export class CoveredPositionManager {
       }
       const sign = f.side === 'BUY' ? 1 : -1;
       const pnlUsd = pos.realizedUsd + sign * (futureExit - f.entryPrice) * f.size * f.contractValue;
-      this.state.trades.push({
+      const trade: CoveredTrade = {
         id: pos.id,
         direction: pos.direction,
         openedAt: pos.openedAt,
@@ -372,10 +376,12 @@ export class CoveredPositionManager {
         rolls: pos.rolls,
         premiumUsd: pos.premiumUsd,
         pnlUsd,
-      });
+      };
+      this.state.trades.push(trade);
       this.state.position = null;
       this.save();
-      await this.notify.info(
+      await this.notify.report(
+        closedReport(this.cfg, trade, tradeTotals(this.state.trades)),
         `CLOSED ${pos.direction} (${reason}) | future ${f.entryPrice} → ${futureExit}, ` +
           `premium ${usd(pos.premiumUsd)}, ${pos.rolls} roll(s) | P&L ${usd(pnlUsd)}`,
       );
@@ -390,26 +396,35 @@ export class CoveredPositionManager {
     }
   }
 
-  /** One-line position report for the hourly Telegram status: prices, stops, open P&L. */
-  async statusLine(): Promise<string> {
+  /** Live prices and open P&L of the position (null when flat). */
+  async snapshot(): Promise<PositionSnapshot | null> {
     const pos = this.state.position;
-    if (!pos) return this.halted ? 'Position: none (bot HALTED)' : 'Position: flat';
+    if (!pos) return null;
     const f = pos.future;
     const fut = await this.broker.getTicker(f.symbol);
     const sign = f.side === 'BUY' ? 1 : -1;
-    let pnl = pos.realizedUsd + sign * (fut.mark - f.entryPrice) * f.size * f.contractValue;
-    let opt = 'no option';
+    let openPnl = pos.realizedUsd + sign * (fut.mark - f.entryPrice) * f.size * f.contractValue;
+    let optMid: number | null = null;
     if (pos.option) {
       const o = pos.option;
       const q = await this.broker.getTicker(o.symbol);
-      const mid = q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : q.mark;
-      pnl += (o.entryPrice - mid) * o.size * o.contractValue;
-      opt = `${o.symbol} sold ${o.entryPrice} now ${mid.toFixed(1)}`;
+      optMid = q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : q.mark;
+      openPnl += (o.entryPrice - optMid) * o.size * o.contractValue;
     }
+    return { pos, futMark: fut.mark, optMid, openPnl };
+  }
+
+  /** One-line position report for the log. */
+  async statusLine(): Promise<string> {
+    const s = await this.snapshot();
+    if (!s) return this.halted ? 'Position: none (bot HALTED)' : 'Position: flat';
+    const { pos } = s;
+    const f = pos.future;
+    const opt = pos.option ? `${pos.option.symbol} sold ${pos.option.entryPrice} now ${s.optMid!.toFixed(1)}` : 'no option';
     return (
-      `Position: ${pos.direction}${this.halted ? ' (HALTED)' : ''} | ${f.symbol} ${f.side} ${f.entryPrice} now ${fut.mark.toFixed(1)} | ` +
+      `Position: ${pos.direction}${this.halted ? ' (HALTED)' : ''} | ${f.symbol} ${f.side} ${f.entryPrice} now ${s.futMark.toFixed(1)} | ` +
       `${opt} | stop ${pos.stopLevel?.toFixed(1) ?? 'none'}, Delta stop ${pos.exchangeStop ?? 'none'} | ` +
-      `rolls ${pos.rolls}, premium ${usd(pos.premiumUsd)} | open P&L ${usd(pnl)}`
+      `rolls ${pos.rolls}, premium ${usd(pos.premiumUsd)} | open P&L ${usd(s.openPnl)}`
     );
   }
 
@@ -510,7 +525,7 @@ export class CoveredPositionManager {
   // ───────────── startup safety ─────────────
 
   /** Compare saved state with the exchange: the future and this underlying's options. Mismatch → halt. */
-  async reconcile(): Promise<void> {
+  async reconcile(): Promise<'ok' | 'halted'> {
     const optRe = new RegExp(`^[CP]-${this.cfg.UNDERLYING}-`);
     const held = (await this.broker.getPositions()).filter(
       (p) => p.symbol === this.cfg.ST_FUTURE_SYMBOL || optRe.test(p.symbol),
@@ -535,9 +550,10 @@ export class CoveredPositionManager {
         `Position mismatch — bot HALTED:\n  ${problems.join('\n  ')}\n` +
           `Fix positions on the exchange (or edit/delete ${this.cfg.ST_STATE_FILE}) and restart.`,
       );
-    } else {
-      await this.notify.info(`Startup check OK: exchange matches the bot (${pos ? `${pos.direction} open` : 'flat'}).`);
+      return 'halted';
     }
+    await this.notify.info(`Startup check OK: exchange matches the bot (${pos ? `${pos.direction} open` : 'flat'}).`);
+    return 'ok';
   }
 
   private pickParams() {

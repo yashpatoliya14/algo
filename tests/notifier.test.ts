@@ -3,19 +3,46 @@ import { Notifier } from '../src/utils/notifier.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
+const sentBodies = (fetch: ReturnType<typeof vi.fn>) =>
+  fetch.mock.calls.map((c) => JSON.parse(String((c as unknown as [string, RequestInit])[1].body)));
+
 describe('Notifier', () => {
-  it('sends to Telegram with a level icon and the bot label', async () => {
+  it('errors go to Telegram as a formatted HTML alert', async () => {
     const fetch = vi.fn(async () => new Response('{}'));
     vi.stubGlobal('fetch', fetch);
-    await new Notifier('TOKEN', '42', '[Supertrend]').error('stop failed');
-    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    await new Notifier('TOKEN', '42', '[Supertrend]').error('stop <failed>');
+    const [url] = fetch.mock.calls[0] as unknown as [string];
     expect(url).toBe('https://api.telegram.org/botTOKEN/sendMessage');
-    expect(JSON.parse(String(init.body))).toEqual({ chat_id: '42', text: '🚨 [Supertrend] stop failed' });
+    const body = sentBodies(fetch)[0];
+    expect(body).toMatchObject({ chat_id: '42', parse_mode: 'HTML' });
+    expect(body.text).toContain('🚨 <b>Supertrend Alert</b>');
+    expect(body.text).toContain('stop &lt;failed&gt;');
+  });
+
+  it('info and warn are log-only; report() is sent as HTML', async () => {
+    const fetch = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', fetch);
+    const n = new Notifier('T', '1');
+    await n.info('order filled');
+    await n.warn('retrying');
+    expect(fetch).not.toHaveBeenCalled();
+    await n.report('<b>LONG Opened</b>', 'opened');
+    expect(sentBodies(fetch)[0]).toMatchObject({ text: '<b>LONG Opened</b>', parse_mode: 'HTML' });
+  });
+
+  it('the same alert is sent at most once per 30 minutes', async () => {
+    const fetch = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', fetch);
+    const n = new Notifier('T', '1');
+    await n.error('Monitor error: fetch failed');
+    await n.error('Monitor error: fetch failed');
+    await n.error('Something else');
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('a Telegram outage never breaks the bot', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new Error('offline'))));
-    await expect(new Notifier('T', '1').info('hello')).resolves.toBeUndefined();
+    await expect(new Notifier('T', '1').error('hello')).resolves.toBeUndefined();
   });
 
   it('a long Telegram rate limit pauses sending instead of retrying into it', async () => {
@@ -24,8 +51,8 @@ describe('Notifier', () => {
     );
     vi.stubGlobal('fetch', fetch);
     const n = new Notifier('T', '1');
-    await n.info('first');
-    await n.info('second');
+    await n.report('first', 'first');
+    await n.report('second', 'second');
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -36,7 +63,7 @@ describe('Notifier', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ parameters: { retry_after: 2 } }), { status: 429 }))
       .mockResolvedValueOnce(new Response('{}'));
     vi.stubGlobal('fetch', fetch);
-    const p = new Notifier('T', '1').info('hello');
+    const p = new Notifier('T', '1').report('hello', 'hello');
     await vi.advanceTimersByTimeAsync(2000);
     await p;
     vi.useRealTimers();
@@ -46,7 +73,7 @@ describe('Notifier', () => {
   it('without token/chat id it only logs', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    await new Notifier('', '').warn('x');
+    await new Notifier('', '').error('x');
     expect(fetch).not.toHaveBeenCalled();
   });
 });

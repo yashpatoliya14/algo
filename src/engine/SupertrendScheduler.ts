@@ -7,6 +7,7 @@ import { Mutex } from '../utils/mutex.js';
 import type { Notifier } from '../utils/notifier.js';
 import { fmtTime, nextCandleClose, timeframeMs } from '../utils/time.js';
 import type { CoveredPositionManager } from './CoveredPositionManager.js';
+import { statusReport, tradeTotals } from './reports.js';
 
 /**
  * Two loops sharing one mutex (never two trades at once):
@@ -72,16 +73,11 @@ export class SupertrendScheduler {
           `[${this.cfg.ST_TIMEFRAME} candle ${fmtTime(last.time * 1000)}] ${this.cfg.ST_FUTURE_SYMBOL} close ${last.close} | ` +
           `Supertrend(${this.cfg.ST_ATR_PERIOD},${this.cfg.ST_FACTOR}) ${f.line.toFixed(1)} ${f.trend ?? '-'} | ` +
           `signal ${f.signal ?? 'none'}`;
-        if (this.pm.state.lastProcessedCandle === last.time) {
-          logger.info(candleLine);
-        } else {
-          if (this.cfg.ST_TG_HOURLY_STATUS) {
-            const status = await this.pm.statusLine().catch((e) => `Position: status unavailable (${(e as Error).message})`);
-            await this.notify.info(`${candleLine}\n${status}`);
-          } else logger.info(candleLine);
-
+        logger.info(candleLine);
+        const isNewCandle = this.pm.state.lastProcessedCandle !== last.time;
+        if (isNewCandle) {
           if (f.signal) {
-            await this.notify.info(`Supertrend flip ${f.signal} on ${this.cfg.ST_FUTURE_SYMBOL} @ ${last.close}`);
+            logger.info(`Supertrend flip ${f.signal} on ${this.cfg.ST_FUTURE_SYMBOL} @ ${last.close}`);
             await this.pm.onSignal(f.signal, last.time);
           }
           this.pm.state.lastProcessedCandle = last.time;
@@ -92,8 +88,21 @@ export class SupertrendScheduler {
           if (t.trend && t.since !== null) await this.pm.enterCurrentTrend(t.trend, t.since);
         }
         this.pm.save();
+
+        // Status report every TG_STATUS_EVERY_HOURS (on the UTC hour boundary; not at startup — the start message covers it).
+        const everyH = this.cfg.TG_STATUS_EVERY_HOURS;
+        const closeHourUtc = Math.round((last.time * 1000 + this.tfMs) / 3_600_000);
+        if (isNewCandle && !startup && everyH > 0 && closeHourUtc % everyH === 0) {
+          await this.sendStatus({ price: last.close, line: f.line, trend: f.trend });
+        }
       })
       .catch((err) => this.notify.error(`Candle job error: ${(err as Error).message}`));
+  }
+
+  async sendStatus(market: { price: number; line: number; trend: 'UP' | 'DOWN' | null }): Promise<void> {
+    const snap = await this.pm.snapshot().catch(() => null);
+    const html = statusReport(this.cfg, market, snap, tradeTotals(this.pm.state.trades), this.pm.halted);
+    await this.notify.report(html, `Status report sent | ${await this.pm.statusLine().catch(() => 'position n/a')}`);
   }
 
   private async runMonitor(): Promise<void> {

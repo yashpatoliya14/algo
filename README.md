@@ -12,7 +12,7 @@ On every closed **1H candle** the bot checks the Supertrend (10, 3) of the BTCUS
 | 10 min before the option expires | Buy it back, sell the next expiry's option, move the stop to the new break-even |
 
 A stop-market order also rests **on Delta** a little beyond the break-even, so the future is protected even when the bot or VPS is down.
-Every event goes to Telegram. See [PLAN-SUPERTREND.md](PLAN-SUPERTREND.md) for the full design, payoff maths and backtest results.
+Telegram gets a start message, every open and close, a status report every 2 hours, and alerts. See [PLAN-SUPERTREND.md](PLAN-SUPERTREND.md) for the full design, payoff maths and backtest results.
 
 ## Setup
 
@@ -25,8 +25,8 @@ cp .env.example .env      # then add API keys, Telegram token/chat ID, MODE
 
 | Where | What |
 |---|---|
-| `.env` (git-ignored) | Secrets and run mode only: `MODE`, `DELTA_ENV`, `DELTA_API_KEY`, `DELTA_API_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
-| [src/config/settings.ts](src/config/settings.ts) (in git) | Every strategy setting, with a comment on each: Supertrend, strikes, size, stops, rolls, Telegram hourly status, backtest |
+| `.env` (git-ignored) | Secrets, run mode and size: `MODE`, `DELTA_ENV`, `DELTA_API_KEY`, `DELTA_API_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `LOTS` (1 lot = 0.001 BTC) |
+| [src/config/settings.ts](src/config/settings.ts) (in git) | Every strategy setting, with a comment on each: Supertrend, strikes, size, stops, rolls, Telegram status interval (`TG_STATUS_EVERY_HOURS`), backtest |
 
 Both are checked together at startup (zod); a bad value stops the bot with a clear message.
 To change a setting for one run only, set an environment variable with the same name, e.g. `ST_CONTRACTS=2 npm start`.
@@ -146,7 +146,7 @@ set `MODE=live` in `.env`, run `npm run test:connection`, then `pm2 restart supe
 - **Reconcile on start:** the saved state is compared with the positions on Delta. If they don't match, the bot halts (no trading) and alerts.
   ⚠ Do not hold other manual BTCUSD or BTC option positions on this account. The bot would see them as a mismatch.
 - **Kill switch:** create an empty file named `KILL_SWITCH` in the project folder to block new entries. Exits keep working.
-- **Telegram:** every order, stop, roll, error and an hourly status. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+- **Telegram:** formatted messages on start, open and close, a status report every 2 hours, and alerts when something needs you. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
 
 ## Project layout
 
