@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coveringContracts, nearestExpiry, pickShortOption } from '../src/strategy/coveredBuilder.js';
+import { coveringContracts, liquidityIssue, nearestExpiry, pickShortOption } from '../src/strategy/coveredBuilder.js';
 import type { OptionQuote } from '../src/types.js';
 
 const now = Date.UTC(2026, 11, 9, 15, 0);
@@ -47,5 +47,13 @@ describe('short option picker', () => {
   it('option contracts cover the same amount of BTC as the future', () => {
     expect(coveringContracts(3, 0.001, 0.001)).toBe(3);
     expect(coveringContracts(1, 0.01, 0.001)).toBe(10);
+  });
+});
+
+describe('liquidityIssue', () => {
+  it('rejects illiquid strikes', () => {
+    expect(liquidityIssue(q('CALL', 1, tomorrow, 0, 10), params)).toMatch(/no bid/);
+    expect(liquidityIssue(q('CALL', 1, tomorrow, 10, 100), params)).toMatch(/too wide/);
+    expect(liquidityIssue(q('CALL', 1, tomorrow, 100, 105), params)).toBeNull();
   });
 });

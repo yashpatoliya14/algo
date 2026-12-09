@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { atr, supertrend } from '../src/indicators/supertrend.js';
-import { detectFlip } from '../src/strategy/supertrendSignal.js';
+import { currentTrend, detectFlip } from '../src/strategy/supertrendSignal.js';
 import type { Candle } from '../src/types.js';
 
 const bar = (i: number, close: number, range = 10): Candle => ({
@@ -46,6 +46,15 @@ describe('supertrend', () => {
   it('the lower band never falls while the trend stays UP', () => {
     const st = supertrend(up, 10, 3);
     for (let i = 20; i < 40; i++) expect(st.line[i]!).toBeGreaterThanOrEqual(st.line[i - 1]!);
+  });
+
+  it('currentTrend gives the trend and the candle where it began', () => {
+    const all = [...up, ...down];
+    const st = supertrend(all, 10, 3);
+    const flipAt = st.trend.findIndex((t, i) => i > 40 && t === 'DOWN');
+    expect(currentTrend(all, 10, 3)).toEqual({ trend: 'DOWN', since: all[flipAt]!.time });
+    expect(currentTrend(up, 10, 3).trend).toBe('UP');
+    expect(currentTrend(up.slice(0, 3), 10, 3)).toEqual({ trend: null, since: null });
   });
 
   it('detectFlip reports a signal only on the flip candle', () => {

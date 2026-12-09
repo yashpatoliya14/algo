@@ -1,4 +1,4 @@
-/** npm run backtest:supertrend — downloads 1H candles from Delta (public) and compares variants of the strategy. */
+/** npm run backtest — downloads 1H candles from Delta (public) and compares variants of the strategy. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config/index.js';

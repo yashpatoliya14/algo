@@ -159,6 +159,30 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
     expect(line).toMatch(/open P&L -?\$\d+\.\d{2}$/);
   });
 
+  it('start-up entry opens in the current trend when flat', async () => {
+    expect(await pm.enterCurrentTrend('DOWN', Date.now() / 1000 - 3 * 3600)).toBe(true);
+    expect(pm.position!.direction).toBe('SHORT');
+    expect(pm.position!.option!.type).toBe('PUT');
+  });
+
+  it('start-up entry does nothing when a position is already open', async () => {
+    await pm.onSignal('BUY', 0);
+    const id = pm.position!.id;
+    expect(await pm.enterCurrentTrend('DOWN', 0)).toBe(false);
+    expect(pm.position!.id).toBe(id);
+  });
+
+  it('start-up entry skips a trend that was already traded and stopped out', async () => {
+    const trendStart = Date.now() / 1000 - 3600;
+    await pm.onSignal('BUY', trendStart);
+    market.spot = pm.position!.stopLevel! - 1;
+    expect(await pm.checkExits()).toBe('STOP_LOSS');
+    expect(await pm.enterCurrentTrend('UP', trendStart)).toBe(false);
+    expect(pm.position).toBeNull();
+    // a trend that began after that trade → enters again
+    expect(await pm.enterCurrentTrend('UP', Date.now() / 1000 + 1)).toBe(true);
+  });
+
   it('same-direction signal does nothing', async () => {
     await pm.onSignal('BUY', 0);
     const id = pm.position!.id;

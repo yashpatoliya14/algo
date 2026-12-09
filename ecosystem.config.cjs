@@ -2,7 +2,7 @@
 module.exports = {
   apps: [
     {
-      name: 'ema-spread-bot',
+      name: 'supertrend-bot',
       cwd: __dirname,
       script: 'node_modules/tsx/dist/cli.mjs',
       args: 'src/index.ts',

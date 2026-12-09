@@ -128,6 +128,28 @@ export class CoveredPositionManager {
     await this.open(signal, candleTime);
   }
 
+  /**
+   * At startup, when flat: open in the CURRENT Supertrend direction instead of waiting for the next flip.
+   * Skipped when a trade was already opened in this trend (e.g. it was stopped at break-even): after a stop
+   * the bot stays flat until the next flip, also across restarts.
+   */
+  async enterCurrentTrend(trend: 'UP' | 'DOWN', sinceSec: number): Promise<boolean> {
+    if (this.halted || this.state.position) return false;
+    const signal: Signal = trend === 'UP' ? 'BUY' : 'SELL';
+    const since = fmtTime(sinceSec * 1000);
+    const traded = this.state.trades.find((t) => Date.parse(t.openedAt) >= sinceSec * 1000);
+    if (traded) {
+      await this.notify.info(
+        `Supertrend ${trend} since ${since}, but a ${traded.direction} trade in this trend already closed ` +
+          `(${traded.reason}) — waiting for the next flip.`,
+      );
+      return false;
+    }
+    await this.notify.info(`Start-up entry: Supertrend is ${trend} since ${since} → opening ${directionFor(signal)} now.`);
+    this.state.lastSignal = signal;
+    return this.open(signal, sinceSec);
+  }
+
   async open(signal: Signal, candleTime: number): Promise<boolean> {
     if (fs.existsSync(KILL_SWITCH_FILE)) {
       await this.notify.warn(`KILL_SWITCH file present — not opening a ${signal} position.`);

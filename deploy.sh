@@ -18,7 +18,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -Eeuo pipefail
 
-APP_NAME="ema-spread-bot"
+APP_NAME="supertrend-bot"
+OLD_APP_NAME="ema-spread-bot"   # the removed EMA spread bot; retired on the first deploy of the Supertrend bot
 BRANCH="${BRANCH:-main}"
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -26,12 +27,30 @@ log()  { printf '\033[1;34m[deploy %s]\033[0m %s\n' "$(date '+%F %T')" "$*"; }
 warn() { printf '\033[1;33m[deploy] WARN:\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[deploy] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
-is_online() {
+# pm2_status <name> → prints the app's pm2 status, or "missing"
+pm2_status() {
   pm2 jlist 2>/dev/null | node -e '
     let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
       const p = JSON.parse(s || "[]").find(a => a.name === process.argv[1]);
-      process.exit(p && p.pm2_env.status === "online" ? 0 : 1);
-    });' "$APP_NAME"
+      console.log(p ? p.pm2_env.status : "missing");
+    });' "$1"
+}
+
+is_online() { [[ "$(pm2_status "$APP_NAME")" == "online" ]]; }
+
+# The old EMA bot kept its spread in data/state.json; never drop it while a spread is open.
+old_bot_has_open_spread() {
+  [[ -f data/state.json ]] && node -e '
+    const s = JSON.parse(require("fs").readFileSync("data/state.json", "utf8"));
+    process.exit(s.position ? 0 : 1);'
+}
+
+# Stop and remove the old EMA bot from pm2 so only one bot ever runs.
+retire_old_bot() {
+  if [[ "$(pm2_status "$OLD_APP_NAME")" != "missing" ]]; then
+    log "Removing the old $OLD_APP_NAME from pm2 (replaced by $APP_NAME)"
+    pm2 delete "$OLD_APP_NAME" >/dev/null || return 1
+  fi
 }
 
 # NOTE: these run inside `if !`, where `set -e` is disabled — hence the explicit `|| return 1`.
@@ -47,6 +66,7 @@ install_and_check() {
 }
 
 start_bot() {
+  retire_old_bot || return 1
   pm2 startOrReload ecosystem.config.cjs --update-env || return 1
   pm2 save >/dev/null || return 1
   log "Waiting 15s for the bot to settle…"
@@ -59,6 +79,8 @@ rollback() {
   warn "Rolling back to ${prev:0:7}"
   git reset --hard "$prev"
   npm ci --no-audit --no-fund
+  # The previous commit may not know $APP_NAME (e.g. it still ran the EMA bot): stop it so two bots never run.
+  if ! grep -q "name: '$APP_NAME'" ecosystem.config.cjs; then pm2 delete "$APP_NAME" >/dev/null 2>&1 || true; fi
   pm2 startOrReload ecosystem.config.cjs --update-env && pm2 save >/dev/null || true
   fail "Deploy failed — rolled back to ${prev:0:7}. Check: pm2 logs $APP_NAME --lines 100"
 }
@@ -105,6 +127,12 @@ main() {
   fi
   chmod 600 .env
   mkdir -p data
+
+  # ── 3b. Switching from the old EMA bot: only when it holds no spread ─────
+  if [[ "$(pm2_status "$OLD_APP_NAME")" != "missing" ]] && old_bot_has_open_spread; then
+    git reset --hard "$prev"
+    fail "$OLD_APP_NAME still has an open spread (data/state.json). Close it on Delta, set \"position\": null in data/state.json, then deploy again."
+  fi
 
   # Nothing new and bot already running → done.
   if [[ "$prev" == "$new" && "${FORCE_RESTART:-0}" != "1" ]] && is_online; then

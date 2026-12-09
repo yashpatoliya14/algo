@@ -1,5 +1,4 @@
 import type { OptionQuote, OptionType, Signal } from '../types.js';
-import { liquidityIssue } from './spreadBuilder.js';
 
 export interface ShortOptionParams {
   /** 0 = ATM, 1 = one strike out of the money, … (calls go up, puts go down). */
@@ -11,6 +10,16 @@ export interface ShortOptionParams {
 }
 
 export type PickResult = { ok: true; option: OptionQuote } | { ok: false; reason: string };
+
+/** Why a quote is not safe to trade, or null when it is fine. */
+export function liquidityIssue(q: OptionQuote, p: Pick<ShortOptionParams, 'maxBidAskPct' | 'minOi'>): string | null {
+  if (!(q.bid > 0) || !(q.ask > 0)) return 'no bid/ask';
+  if (q.ask < q.bid) return 'crossed quote';
+  const pct = (q.ask - q.bid) / ((q.bid + q.ask) / 2);
+  if (pct > p.maxBidAskPct) return `bid-ask ${(pct * 100).toFixed(1)}% too wide`;
+  if (q.oi < p.minOi) return `OI ${q.oi} < ${p.minOi}`;
+  return null;
+}
 
 /** BUY → sell a call (covered by the long future);  SELL → sell a put (covered by the short future). */
 export const optionTypeFor = (signal: Signal): OptionType => (signal === 'BUY' ? 'CALL' : 'PUT');

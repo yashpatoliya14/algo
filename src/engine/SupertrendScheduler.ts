@@ -1,7 +1,7 @@
 import type { IBroker } from '../broker/IBroker.js';
 import type { Config } from '../config/index.js';
 import { fetchClosedCandles } from '../data/candles.js';
-import { detectFlip } from '../strategy/supertrendSignal.js';
+import { currentTrend, detectFlip } from '../strategy/supertrendSignal.js';
 import { logger } from '../utils/logger.js';
 import { Mutex } from '../utils/mutex.js';
 import type { Notifier } from '../utils/notifier.js';
@@ -30,7 +30,7 @@ export class SupertrendScheduler {
   }
 
   async start(): Promise<void> {
-    await this.runCandleJob();
+    await this.runCandleJob(true);
     this.scheduleNextCandle();
     this.monitorTimer = setInterval(() => void this.runMonitor(), this.cfg.ST_POLL_SEC * 1000);
   }
@@ -52,7 +52,8 @@ export class SupertrendScheduler {
     }, runAt - Date.now());
   }
 
-  async runCandleJob(): Promise<void> {
+  /** `startup` = first run after the bot starts: may enter the current trend (ST_ENTER_ON_START). */
+  async runCandleJob(startup = false): Promise<void> {
     await this.lock
       .run(async () => {
         const candles = await fetchClosedCandles(
@@ -73,18 +74,23 @@ export class SupertrendScheduler {
           `signal ${f.signal ?? 'none'}`;
         if (this.pm.state.lastProcessedCandle === last.time) {
           logger.info(candleLine);
-          return;
-        }
-        if (this.cfg.ST_TG_HOURLY_STATUS) {
-          const status = await this.pm.statusLine().catch((e) => `Position: status unavailable (${(e as Error).message})`);
-          await this.notify.info(`${candleLine}\n${status}`);
-        } else logger.info(candleLine);
+        } else {
+          if (this.cfg.ST_TG_HOURLY_STATUS) {
+            const status = await this.pm.statusLine().catch((e) => `Position: status unavailable (${(e as Error).message})`);
+            await this.notify.info(`${candleLine}\n${status}`);
+          } else logger.info(candleLine);
 
-        if (f.signal) {
-          await this.notify.info(`Supertrend flip ${f.signal} on ${this.cfg.ST_FUTURE_SYMBOL} @ ${last.close}`);
-          await this.pm.onSignal(f.signal, last.time);
+          if (f.signal) {
+            await this.notify.info(`Supertrend flip ${f.signal} on ${this.cfg.ST_FUTURE_SYMBOL} @ ${last.close}`);
+            await this.pm.onSignal(f.signal, last.time);
+          }
+          this.pm.state.lastProcessedCandle = last.time;
         }
-        this.pm.state.lastProcessedCandle = last.time;
+
+        if (startup && this.cfg.ST_ENTER_ON_START && !this.pm.position) {
+          const t = currentTrend(candles, this.cfg.ST_ATR_PERIOD, this.cfg.ST_FACTOR);
+          if (t.trend && t.since !== null) await this.pm.enterCurrentTrend(t.trend, t.since);
+        }
         this.pm.save();
       })
       .catch((err) => this.notify.error(`Candle job error: ${(err as Error).message}`));

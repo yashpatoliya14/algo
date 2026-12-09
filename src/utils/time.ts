@@ -39,5 +39,3 @@ export function fmtTime(d: Date | number): string {
   const date = typeof d === 'number' ? new Date(d) : d;
   return date.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
 }
-
-export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

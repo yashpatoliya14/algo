@@ -9,7 +9,6 @@ export interface Candle {
 }
 
 export type Signal = 'BUY' | 'SELL';
-export type SpreadType = 'BULL_CALL' | 'BEAR_PUT';
 export type OptionType = 'CALL' | 'PUT';
 export type Side = 'BUY' | 'SELL';
 
@@ -38,57 +37,8 @@ export interface ProductInfo {
   contractValue: number;
 }
 
-export interface Leg {
-  symbol: string;
-  productId: number;
-  type: OptionType;
-  strike: number;
-  side: Side;
-  size: number;
-  entryPrice: number;
-}
-
-export interface SpreadPosition {
-  id: string;
-  type: SpreadType;
-  underlying: string;
-  expiry: string; // ISO
-  longLeg: Leg;
-  shortLeg: Leg;
-  /** Net premium paid per unit (long price − short price). This is the max loss per unit. */
-  netDebit: number;
-  /** Distance between strikes. */
-  width: number;
-  /** width − netDebit, per unit. */
-  maxProfit: number;
-  maxLoss: number;
-  rr: number;
-  /** Spread value at which the take-profit triggers. */
-  tpValue: number;
-  /** Spread value at which the stop-loss triggers (null = disabled). */
-  slValue: number | null;
-  size: number;
-  contractValue: number;
-  openedAt: string; // ISO
-  signalCandleTime: number;
-}
-
-export type ExitReason = 'TAKE_PROFIT' | 'STOP_LOSS' | 'EXCHANGE_STOP' | 'EXPIRY' | 'REVERSAL' | 'MANUAL';
-
-export interface TradeRecord {
-  id: string;
-  type: SpreadType;
-  openedAt: string;
-  closedAt: string;
-  reason: ExitReason;
-  longStrike: number;
-  shortStrike: number;
-  expiry: string;
-  netDebit: number;
-  exitValue: number;
-  pnlPerUnit: number;
-  pnlUsd: number;
-}
+/** STOP_LOSS = break-even stop, EXCHANGE_STOP = the stop order on Delta fired, MANUAL = backtest end. */
+export type ExitReason = 'STOP_LOSS' | 'EXCHANGE_STOP' | 'REVERSAL' | 'MANUAL';
 
 export interface OrderRequest {
   symbol: string;
@@ -144,7 +94,7 @@ export interface Balance {
   available: number;
 }
 
-// ───────────── Supertrend covered-option strategy ─────────────
+// ───────────── Covered position ─────────────
 
 /** LONG = long future + short call (bullish);  SHORT = short future + short put (bearish). */
 export type CoveredDirection = 'LONG' | 'SHORT';

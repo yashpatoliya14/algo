@@ -1,17 +1,17 @@
-# VPS Command Reference — EMA Spread Bot
+# VPS Command Reference — Supertrend Bot
 
 A copy-paste reference for running this bot on a Linux VPS (Ubuntu/Debian) from the provider's web console.
 
 | Thing | Value in this project |
 |---|---|
 | App folder on the VPS | `~/algo` |
-| pm2 app name | `ema-spread-bot` |
+| pm2 app name | `supertrend-bot` |
 | pm2 config | `ecosystem.config.cjs` |
 | Deploy script | `deploy.sh` |
 | Secrets (never in git) | `~/algo/.env` |
 | Bot state / open position | `~/algo/data/state.json` |
 | Kill switch (blocks new trades) | `~/algo/KILL_SWITCH` |
-| pm2 log files | `~/.pm2/logs/ema-spread-bot-out.log`, `~/.pm2/logs/ema-spread-bot-error.log` |
+| pm2 log files | `~/.pm2/logs/supertrend-bot-out.log`, `~/.pm2/logs/supertrend-bot-error.log` |
 
 ---
 
@@ -25,13 +25,13 @@ cd ~/algo && bash deploy.sh
 pm2 status
 
 # Live logs (Ctrl+C to exit; the bot keeps running)
-pm2 logs ema-spread-bot
+pm2 logs supertrend-bot
 
 # Last 200 log lines, then exit
-pm2 logs ema-spread-bot --lines 200 --nostream
+pm2 logs supertrend-bot --lines 200 --nostream
 
 # Restart after editing .env
-pm2 restart ema-spread-bot
+pm2 restart supertrend-bot
 
 # Stop opening new trades (open positions are still managed)
 touch ~/algo/KILL_SWITCH
@@ -90,7 +90,7 @@ npm test
 pm2 startOrReload ecosystem.config.cjs --update-env
 pm2 save
 pm2 status
-pm2 logs ema-spread-bot --lines 30 --nostream
+pm2 logs supertrend-bot --lines 30 --nostream
 ```
 
 ---
@@ -181,7 +181,7 @@ git pull
 
 ```bash
 pm2 status                          # (same as: pm2 list / pm2 ls)
-pm2 describe ema-spread-bot         # details: uptime, restarts, log paths, script
+pm2 describe supertrend-bot         # details: uptime, restarts, log paths, script
 pm2 monit                           # live CPU / memory / logs dashboard (q to quit)
 pm2 jlist                           # everything as JSON
 ```
@@ -191,11 +191,11 @@ pm2 jlist                           # everything as JSON
 ```bash
 pm2 start ecosystem.config.cjs                       # start from the config file
 pm2 startOrReload ecosystem.config.cjs --update-env  # start, or reload if running
-pm2 restart ema-spread-bot                           # stop + start
-pm2 reload ema-spread-bot                            # graceful restart
-pm2 stop ema-spread-bot                              # stop (stays in the list)
-pm2 delete ema-spread-bot                            # stop and remove from the list
-pm2 restart ema-spread-bot --update-env              # restart and re-read env vars
+pm2 restart supertrend-bot                           # stop + start
+pm2 reload supertrend-bot                            # graceful restart
+pm2 stop supertrend-bot                              # stop (stays in the list)
+pm2 delete supertrend-bot                            # stop and remove from the list
+pm2 restart supertrend-bot --update-env              # restart and re-read env vars
 ```
 
 The bot handles SIGINT/SIGTERM: on stop it finishes any order in flight (up to 30s, set by `kill_timeout`), and on start it restores the open position from `data/state.json`.
@@ -204,10 +204,10 @@ The bot handles SIGINT/SIGTERM: on stop it finishes any order in flight (up to 3
 
 ```bash
 pm2 logs                                   # all apps, live
-pm2 logs ema-spread-bot                    # one app, live
-pm2 logs ema-spread-bot --lines 200        # show 200 old lines, then follow
-pm2 logs ema-spread-bot --err              # errors only
-pm2 logs ema-spread-bot --nostream --lines 100   # print and exit
+pm2 logs supertrend-bot                    # one app, live
+pm2 logs supertrend-bot --lines 200        # show 200 old lines, then follow
+pm2 logs supertrend-bot --err              # errors only
+pm2 logs supertrend-bot --nostream --lines 100   # print and exit
 pm2 flush                                  # empty all log files
 ```
 
@@ -244,25 +244,25 @@ pm2 save
 ```bash
 # pm2 log files
 ls -lh ~/.pm2/logs/
-tail -n 100 ~/.pm2/logs/ema-spread-bot-out.log
-tail -f ~/.pm2/logs/ema-spread-bot-out.log            # follow live (Ctrl+C)
-less ~/.pm2/logs/ema-spread-bot-out.log               # scroll: Space/b, search: /word, quit: q
+tail -n 100 ~/.pm2/logs/supertrend-bot-out.log
+tail -f ~/.pm2/logs/supertrend-bot-out.log            # follow live (Ctrl+C)
+less ~/.pm2/logs/supertrend-bot-out.log               # scroll: Space/b, search: /word, quit: q
 
 # Search
-grep -i "error" ~/.pm2/logs/ema-spread-bot-out.log | tail -50
-grep -i -E "signal|crossover" ~/.pm2/logs/ema-spread-bot-out.log | tail -20
-grep -i -E "open|close|filled" ~/.pm2/logs/ema-spread-bot-out.log | tail -20
-grep -c "error" ~/.pm2/logs/ema-spread-bot-error.log  # count matches
-grep "2026-12-09" ~/.pm2/logs/ema-spread-bot-out.log  # one day (pm2 adds timestamps)
+grep -i "error" ~/.pm2/logs/supertrend-bot-out.log | tail -50
+grep -i -E "signal|flip" ~/.pm2/logs/supertrend-bot-out.log | tail -20
+grep -i -E "open|close|filled" ~/.pm2/logs/supertrend-bot-out.log | tail -20
+grep -c "error" ~/.pm2/logs/supertrend-bot-error.log  # count matches
+grep "2026-12-09" ~/.pm2/logs/supertrend-bot-out.log  # one day (pm2 adds timestamps)
 
 # Size of the log folder
 du -sh ~/.pm2/logs/
 
 # Logs from a systemd service (section 7)
-journalctl -u ema-spread-bot -f                 # follow
-journalctl -u ema-spread-bot -n 200 --no-pager  # last 200 lines
-journalctl -u ema-spread-bot --since "1 hour ago"
-journalctl -u ema-spread-bot --since today -p err
+journalctl -u supertrend-bot -f                 # follow
+journalctl -u supertrend-bot -n 200 --no-pager  # last 200 lines
+journalctl -u supertrend-bot --since "1 hour ago"
+journalctl -u supertrend-bot --since today -p err
 
 # System logs
 sudo journalctl -xe                  # recent system errors
@@ -370,14 +370,14 @@ echo ~          # e.g. /root or /home/ubuntu
 Create the file:
 
 ```bash
-sudo nano /etc/systemd/system/ema-spread-bot.service
+sudo nano /etc/systemd/system/supertrend-bot.service
 ```
 
 Content (change `User`, `WorkingDirectory` and the node path to match the output above):
 
 ```ini
 [Unit]
-Description=EMA 9/15 spread bot (Delta Exchange)
+Description=Supertrend covered-option bot (Delta Exchange)
 After=network-online.target
 Wants=network-online.target
 
@@ -407,23 +407,23 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload                  # after creating/editing any .service file
-sudo systemctl enable ema-spread-bot          # start at boot
-sudo systemctl start ema-spread-bot
-sudo systemctl enable --now ema-spread-bot    # enable + start in one go
-sudo systemctl status ema-spread-bot          # running? last log lines
-sudo systemctl restart ema-spread-bot
-sudo systemctl stop ema-spread-bot
-sudo systemctl disable ema-spread-bot         # no longer start at boot
-systemctl is-active ema-spread-bot
+sudo systemctl enable supertrend-bot          # start at boot
+sudo systemctl start supertrend-bot
+sudo systemctl enable --now supertrend-bot    # enable + start in one go
+sudo systemctl status supertrend-bot          # running? last log lines
+sudo systemctl restart supertrend-bot
+sudo systemctl stop supertrend-bot
+sudo systemctl disable supertrend-bot         # no longer start at boot
+systemctl is-active supertrend-bot
 systemctl list-units --type=service --state=running
-journalctl -u ema-spread-bot -f               # logs
+journalctl -u supertrend-bot -f               # logs
 ```
 
 ### 7.3 Switching from pm2 to systemd
 
 ```bash
-pm2 stop ema-spread-bot && pm2 delete ema-spread-bot && pm2 save
-sudo systemctl enable --now ema-spread-bot
+pm2 stop supertrend-bot && pm2 delete supertrend-bot && pm2 save
+sudo systemctl enable --now supertrend-bot
 ```
 
 ### 7.4 Deploy script for the systemd setup
@@ -446,16 +446,16 @@ if ! (npm ci --no-audit --no-fund && npm run typecheck && npm test); then
   exit 1
 fi
 
-sudo systemctl restart ema-spread-bot
+sudo systemctl restart supertrend-bot
 sleep 15
-if systemctl is-active --quiet ema-spread-bot; then
+if systemctl is-active --quiet supertrend-bot; then
   echo "Deployed. Bot is running."
 else
   echo "Bot failed to start, rolling back"
-  journalctl -u ema-spread-bot -n 40 --no-pager
+  journalctl -u supertrend-bot -n 40 --no-pager
   git reset --hard "$prev"
   npm ci --no-audit --no-fund
-  sudo systemctl restart ema-spread-bot
+  sudo systemctl restart supertrend-bot
   exit 1
 fi
 ```
@@ -578,7 +578,7 @@ tail -n 20 file.txt         # last 20 lines
 less file.txt               # scroll a file (q to quit)
 touch file.txt              # create empty file
 find ~/algo -name "*.json" -not -path "*/node_modules/*"
-grep -rn "EMA_FAST" ~/algo/src   # search text in files
+grep -rn "ST_FACTOR" ~/algo/src   # search text in files
 ```
 
 ### nano editor
@@ -664,7 +664,7 @@ Format: `minute hour day month weekday command`
 # Every day at 02:00: delete backtest CSVs older than 30 days
 0 2 * * * find /home/ubuntu/algo/data -name "*.csv" -mtime +30 -delete
 # Every 5 minutes: log if the bot is not online
-*/5 * * * * pm2 pid ema-spread-bot | grep -qv '^0$' || echo "$(date) bot down" >> /home/ubuntu/bot-down.log
+*/5 * * * * pm2 pid supertrend-bot | grep -qv '^0$' || echo "$(date) bot down" >> /home/ubuntu/bot-down.log
 ```
 
 ### Firewall (ufw)
@@ -704,7 +704,7 @@ rm KILL_SWITCH              # allow new spreads again
 grep -E "^(MODE|DELTA_ENV|CONTRACTS)=" .env    # check paper/live, env, size without showing secrets
 ```
 
-**Switching paper → live:** edit `MODE=live` in `.env`, run `npm run test:connection`, then `pm2 restart ema-spread-bot`.
+**Switching paper → live:** edit `MODE=live` in `.env`, run `npm run test:connection`, then `pm2 restart supertrend-bot`.
 
 ---
 
@@ -712,7 +712,7 @@ grep -E "^(MODE|DELTA_ENV|CONTRACTS)=" .env    # check paper/live, env, size wit
 
 | Problem | What to run / check |
 |---|---|
-| `pm2 status` shows `errored` or many restarts | `pm2 logs ema-spread-bot --err --lines 100 --nostream` |
+| `pm2 status` shows `errored` or many restarts | `pm2 logs supertrend-bot --err --lines 100 --nostream` |
 | Bot not running after a reboot | `pm2 resurrect`, then `pm2 startup` + `pm2 save` |
 | `deploy.sh`: "Another deploy is already running" | Wait, or check `ps aux \| grep deploy.sh`; the lock clears when the process ends |
 | `deploy.sh`: ".env was missing" | `nano ~/algo/.env`, fill keys, run `bash deploy.sh` again |
@@ -722,4 +722,4 @@ grep -E "^(MODE|DELTA_ENV|CONTRACTS)=" .env    # check paper/live, env, size wit
 | `npm ci` fails | `node -v` (need ≥ 18; 22 recommended); `df -h` (disk full?) |
 | Disk full | `du -sh ~/.pm2/logs`; `pm2 flush`; set up `pm2-logrotate` (section 3, step 10) |
 | Process killed randomly | `sudo dmesg \| grep -i "killed process"` (out of memory); `free -h` |
-| Two bots running | `pm2 status` **and** `systemctl status ema-spread-bot`; keep only one |
+| Two bots running | `pm2 status` **and** `systemctl status supertrend-bot`; keep only one |

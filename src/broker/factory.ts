@@ -10,20 +10,15 @@ export function createDeltaBroker(cfg: Config): DeltaBroker {
   return new DeltaBroker(client, cfg.EXPIRY_TIME_UTC);
 }
 
-/**
- * paper → Delta market data + simulated fills;  live → real Delta orders.
- * Each bot passes its own state file so two paper bots never share one simulated book.
- */
-export function createBroker(cfg: Config, stateFile = cfg.STATE_FILE): IBroker {
+/** paper → Delta market data + simulated fills;  live → real Delta orders. */
+export function createBroker(cfg: Config): IBroker {
   const delta = createDeltaBroker(cfg);
   if (cfg.MODE === 'live') {
     if (!cfg.hasApiKeys) throw new Error('MODE=live requires DELTA_API_KEY and DELTA_API_SECRET in .env');
     return delta;
   }
-  const dir = path.dirname(path.resolve(stateFile));
-  const bookFile =
-    stateFile === cfg.STATE_FILE
-      ? path.join(dir, 'paper-book.json')
-      : path.join(dir, `${path.basename(stateFile, '.json')}-paper-book.json`);
+  // The simulated book sits next to the state file, e.g. data/supertrend-state-paper-book.json
+  const stateFile = path.resolve(cfg.ST_STATE_FILE);
+  const bookFile = path.join(path.dirname(stateFile), `${path.basename(stateFile, '.json')}-paper-book.json`);
   return new PaperBroker(delta, bookFile, cfg.PAPER_START_BALANCE);
 }

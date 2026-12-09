@@ -1,6 +1,6 @@
 # 1H Supertrend: Future + Short 0DTE Option, Stop at Break-even
 
-A second bot in this repo, separate from the EMA spread bot. Run it with `npm run start:supertrend`; backtest it with `npm run backtest:supertrend`.
+The bot in this repo. Run it with `npm start`; backtest it with `npm run backtest`.
 
 ## 1. Rules
 
@@ -12,7 +12,8 @@ A second bot in this repo, separate from the EMA spread bot. Run it with `npm ru
 | Stop-loss | **Always at the break-even of the combined payoff** (see §2). Checked every 10 s on the BTC index price. |
 | Exchange stop | A reduce-only **stop-market order on Delta** for the future, 0.2% beyond the break-even. It closes the future even if the bot or VPS is down (see §2.1). |
 | Opposite flip | Close everything (option first, then the future), then open the other side |
-| After a stop | Stay flat until the next flip |
+| After a stop | Stay flat until the next flip (also across restarts) |
+| Bot starts while flat | Open now in the current Supertrend direction, unless a trade was already opened in this trend (`ST_ENTER_ON_START`, default on) |
 | Option expiry | 10 min before expiry: buy the option back, sell the next expiry's option, and move the stop to the new break-even |
 
 ### Defaults I chose (change them in `src/config/settings.ts`)
@@ -86,7 +87,7 @@ Every event goes to Telegram (`TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID`), labell
 | Problems | Trade skipped (no liquid strike, kill switch), order not filled, leg unwound, **UNWIND FAILED – check manually**, Delta stop could not be placed/edited, position mismatch → HALTED, bot crash |
 | Stop | "bot stopping" (pm2 restart or shutdown) |
 
-Only the 10-second monitor checks themselves are log-only (6 per minute would flood the chat). The EMA bot also sends its order fills and unwind failures to Telegram now.
+Only the 10-second monitor checks themselves are log-only (6 per minute would flood the chat).
 
 ## 3. Code map
 
@@ -98,10 +99,10 @@ Only the 10-second monitor checks themselves are log-only (6 per minute would fl
 | [src/strategy/payoff.ts](src/strategy/payoff.ts) | Expiry payoff of any set of legs, every break-even, and the stop level |
 | [src/engine/CoveredPositionManager.ts](src/engine/CoveredPositionManager.ts) | Open / stop / roll / reverse / close; startup check against the exchange |
 | [src/engine/SupertrendScheduler.ts](src/engine/SupertrendScheduler.ts) | Hourly candle job + 10 s stop/roll monitor (shared lock, never two trades at once) |
-| [src/supertrend.ts](src/supertrend.ts) | Entry point (`npm run start:supertrend`) |
+| [src/index.ts](src/index.ts) | Entry point (`npm start`) |
 | [src/backtest/supertrendEngine.ts](src/backtest/supertrendEngine.ts), [supertrendRunner.ts](src/backtest/supertrendRunner.ts) | Backtest and variant comparison |
 
-Reused from the EMA bot: Delta broker, paper broker (with its own book file), order executor (limit IOC with retries), kill switch, Telegram alerts, state file, pm2 setup.
+Shared infrastructure: Delta broker, paper broker, order executor (limit IOC with retries), kill switch, Telegram alerts, JSON state file, pm2 setup. The old EMA spread bot was removed; it is in git history before this change.
 
 ## 4. Backtest: one year of BTCUSD 1H candles
 
@@ -136,14 +137,14 @@ In order of importance:
 4. **Re-entry after a stop.** Right now a stop means flat until the opposite flip, so a quick dip can knock you out of a long trend. Test re-entering on the next candle close if the trend is still the same.
 5. ~~Exchange-side stop~~ **Done** (§2.1). Run `npm run test:stop-order` on testnet once before going live.
 6. **Use a tighter price limit for the future leg.** `ORDER_SLIPPAGE_PCT=0.03` (3%) suits options but is very loose for the future. Fills are still at the best price, but the limit is the only protection in a fast market. Add a separate futures limit of about 0.2%.
-7. **One bot per Delta account.** Each bot halts at startup if it sees BTC options it didn't open. Run the EMA bot and this bot on separate sub-accounts.
+7. **One bot per Delta account.** The bot halts at startup if it sees BTC options it didn't open. Use a separate sub-account for manual trades or other bots.
 8. **Add the real fees to the break-even** once you have actual fills, so that hitting the stop really means about zero loss.
 
 ## 6. Rollout plan
 
 - **Phase 0: done.** Code, 51 unit tests, backtest, paper round-trip on real Delta quotes (ATM + paper exchange stop).
 - **Phase 0.5: testnet.** Create testnet API keys, run `npm run test:stop-order` with `DELTA_ENV=testnet MODE=live`, and confirm states `pending` → `cancelled`.
-- **Phase 1: paper, 3–4 weeks.** `MODE=paper npm run start:supertrend` on the VPS under pm2 (add a second app to `ecosystem.config.cjs`). Check daily: fills vs the mid price, stop hits, how the roll at 11:50 UTC goes, and P&L vs the backtest.
+- **Phase 1: paper, 3–4 weeks.** `MODE=paper` on the VPS under pm2 (app `supertrend-bot`). Check daily: fills vs the mid price, stop hits, how the roll at 11:50 UTC goes, and P&L vs the backtest.
   - Continue only if paper P&L after fees is positive and the max drawdown stays within what you'd accept.
 - **Phase 2: decide the open questions in §8** using the paper data (strike, stop buffer, re-entry). Rerun the backtest with the chosen settings.
 - **Phase 3: live, 1 contract** (0.001 BTC; a typical full stop costs about $0.40). Run `npm run test:connection` first. Check margin on Delta for future + short option. Keep `KILL_SWITCH` ready (create a file named `KILL_SWITCH` to block new entries).

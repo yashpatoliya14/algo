@@ -26,49 +26,27 @@ const schema = z
     TELEGRAM_CHAT_ID: z.string().default(''),
 
     UNDERLYING: z.string(),
-    CANDLE_SYMBOL: z.string(),
-    TIMEFRAME: z.enum(['1m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '1d']),
-
-    EMA_FAST: int,
-    EMA_SLOW: int,
-    WARMUP_CANDLES: int,
-
-    MIN_RR: num,
-    TP_PCT: num,
-    SL_PCT: num,
-    MAX_STRIKE_STEPS: int,
-    CONTRACTS: int,
+    EXPIRY_TIME_UTC: z.string().regex(/^\d{2}:\d{2}$/),
     MAX_BID_ASK_PCT: num,
     MIN_OI: num,
-    PRICE_SOURCE: z.enum(['mid', 'mark', 'bidask']),
-
-    EXPIRY_MIN_HOURS: num,
-    EXPIRY_TIME_UTC: z.string().regex(/^\d{2}:\d{2}$/),
-    EXPIRY_EXIT_MINUTES: num,
-    ROLL_ON_EXPIRY: bool,
 
     ORDER_TYPE: z.enum(['limit_ioc', 'market']),
     ORDER_SLIPPAGE_PCT: num,
     ORDER_RETRIES: int,
-    TP_POLL_SEC: num,
     CANDLE_CLOSE_DELAY_SEC: num,
     RECONCILE_ON_START: bool,
 
-    STATE_FILE: z.string(),
     PAPER_START_BALANCE: num,
     LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error']),
 
     BT_DAYS: num,
-    BT_IV: num,
-    BT_STRIKE_STEP: num,
-    BT_DTE_DAYS: num,
-    BT_HALF_SPREAD_PCT: num,
     BT_CONTRACT_VALUE: num,
 
     ST_TIMEFRAME: z.enum(['15m', '30m', '1h', '2h', '4h']),
     ST_ATR_PERIOD: int,
     ST_FACTOR: num,
     ST_WARMUP_CANDLES: int,
+    ST_ENTER_ON_START: bool,
     ST_FUTURE_SYMBOL: z.string(),
     ST_CONTRACTS: int,
     ST_STRIKE_STEPS: int,
@@ -87,13 +65,6 @@ const schema = z
     ST_BT_HALF_SPREAD_PCT: num,
     ST_BT_FUT_FEE_PCT: num,
     ST_BT_OPT_FEE_PCT: num,
-  })
-  .refine((c) => c.EMA_FAST < c.EMA_SLOW, { message: 'EMA_FAST must be smaller than EMA_SLOW' })
-  .refine((c) => c.TP_PCT > 0 && c.TP_PCT <= 1, { message: 'TP_PCT must be in (0, 1]' })
-  .refine((c) => c.SL_PCT >= 0 && c.SL_PCT < 1, { message: 'SL_PCT must be in [0, 1)' })
-  .refine((c) => c.MIN_RR > 0, { message: 'MIN_RR must be > 0' })
-  .refine((c) => c.WARMUP_CANDLES >= c.EMA_SLOW * 3, {
-    message: 'WARMUP_CANDLES should be at least 3x EMA_SLOW',
   })
   .refine((c) => c.ST_WARMUP_CANDLES >= c.ST_ATR_PERIOD * 10, {
     message: 'ST_WARMUP_CANDLES should be at least 10x ST_ATR_PERIOD (ATR smoothing needs history)',

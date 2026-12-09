@@ -7,7 +7,7 @@ export class Notifier {
   constructor(
     private readonly botToken: string,
     private readonly chatId: string,
-    private readonly prefix = '[EMA-Spread]',
+    private readonly prefix = '[Supertrend]',
   ) {}
 
   /** Telegram answered 429 (flood limit): only log until this time, so the block is not extended. */

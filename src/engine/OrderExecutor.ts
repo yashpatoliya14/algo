@@ -59,11 +59,6 @@ export class OrderExecutor {
     else logger[level](message);
   }
 
-  async openSpread(long: LegSpec, short: LegSpec): Promise<{ long: Fill; short: Fill }> {
-    const [l, s] = await this.openPair(long, short);
-    return { long: l, short: s };
-  }
-
   /**
    * Opens `first`, then `second`. If `second` fails, whatever filled of it and all of `first`
    * are reversed, so a failed open never leaves a lone leg behind.

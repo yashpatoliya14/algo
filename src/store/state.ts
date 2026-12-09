@@ -1,16 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Signal, SpreadPosition, TradeRecord } from '../types.js';
-
-export interface BotState {
-  position: SpreadPosition | null;
-  /** Open time (unix sec) of the last candle the signal engine processed. */
-  lastProcessedCandle: number | null;
-  lastSignal: Signal | null;
-  trades: TradeRecord[];
-}
-
-const EMPTY: BotState = { position: null, lastProcessedCandle: null, lastSignal: null, trades: [] };
 
 /** JSON file persistence with atomic writes (write temp file, then rename). */
 export class JsonStore<T extends object> {
@@ -33,12 +22,5 @@ export class JsonStore<T extends object> {
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, this.file);
-  }
-}
-
-/** State of the EMA spread bot. */
-export class StateStore extends JsonStore<BotState> {
-  constructor(file: string) {
-    super(file, EMPTY);
   }
 }

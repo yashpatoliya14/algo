@@ -21,3 +21,17 @@ export function detectFlip(candles: Candle[], atrPeriod: number, factor: number)
   const signal: Signal | null = prev === now ? null : now === 'UP' ? 'BUY' : 'SELL';
   return { signal, trend: now, line };
 }
+
+/** The trend on the last candle and the open time (unix sec) of the candle where it began (the last flip). */
+export function currentTrend(
+  candles: Candle[],
+  atrPeriod: number,
+  factor: number,
+): { trend: Trend | null; since: number | null } {
+  const { trend } = supertrend(candles, atrPeriod, factor);
+  let i = candles.length - 1;
+  const now = trend[i] ?? null;
+  if (!now) return { trend: null, since: null };
+  while (i > 0 && trend[i - 1] === now) i--;
+  return { trend: now, since: candles[i]!.time };
+}

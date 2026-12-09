@@ -1,16 +1,15 @@
 {
-  "name": "ema-spread-strategy",
+  "name": "supertrend-strategy",
   "version": "1.0.0",
   "private": true,
-  "description": "4H EMA 9/15 crossover strategy trading bull call / bear put spreads on Delta Exchange",
+  "description": "1H Supertrend strategy on Delta Exchange: BTCUSD future + short 0DTE option, stop at the payoff break-even",
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",
-    "start:supertrend": "tsx src/supertrend.ts",
     "test:connection": "tsx src/scripts/testConnection.ts",
+    "test:telegram": "tsx src/scripts/testTelegram.ts",
     "test:stop-order": "tsx src/scripts/testStopOrder.ts",
-    "backtest": "tsx src/backtest/runner.ts",
-    "backtest:supertrend": "tsx src/backtest/supertrendRunner.ts",
+    "backtest": "tsx src/backtest/supertrendRunner.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
