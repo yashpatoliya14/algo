@@ -1,0 +1,245 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import type { IBroker } from '../src/broker/IBroker.js';
+import { PaperBroker } from '../src/broker/PaperBroker.js';
+import type { Config } from '../src/config/index.js';
+import {
+  CoveredPositionManager,
+  EMPTY_SUPERTREND_STATE,
+  type SupertrendState,
+} from '../src/engine/CoveredPositionManager.js';
+import { OrderExecutor } from '../src/engine/OrderExecutor.js';
+import { JsonStore } from '../src/store/state.js';
+import type { OptionQuote, Quote } from '../src/types.js';
+import { Notifier } from '../src/utils/notifier.js';
+
+const CV = 0.001;
+const HOUR = 3_600_000;
+
+/** Fake Delta market: a spot price you can move and a daily option chain priced off it. */
+class FakeMarket implements IBroker {
+  readonly name = 'fake';
+  spot = 50_000;
+  expiry = new Date(Date.now() + 20 * HOUR);
+  premium = 600;
+
+  private chain(): OptionQuote[] {
+    const out: OptionQuote[] = [];
+    for (let k = 49_000; k <= 51_000; k += 200) {
+      for (const type of ['CALL', 'PUT'] as const) {
+        const intrinsic = Math.max(type === 'CALL' ? this.spot - k : k - this.spot, 0);
+        const mid = intrinsic + Math.max(this.premium - Math.abs(this.spot - k) / 2, 5);
+        out.push({
+          symbol: `${type[0]}-BTC-${k}-${this.expiry.getTime()}`,
+          productId: k + (type === 'CALL' ? 1 : 2),
+          type,
+          strike: k,
+          expiry: this.expiry,
+          bid: mid - 1,
+          ask: mid + 1,
+          mark: mid,
+          oi: 10,
+        });
+      }
+    }
+    return out;
+  }
+  async getCandles() {
+    return [];
+  }
+  async getSpotPrice() {
+    return this.spot;
+  }
+  async getOptionChain() {
+    return this.chain();
+  }
+  async getQuotes(symbols: string[]) {
+    const all = this.chain();
+    return Object.fromEntries(symbols.map((s) => [s, all.find((o) => o.symbol === s)!]));
+  }
+  async getTicker(symbol: string): Promise<Quote> {
+    if (symbol === 'BTCUSD') return { symbol, productId: 27, bid: this.spot - 0.5, ask: this.spot + 0.5, mark: this.spot };
+    const o = this.chain().find((x) => x.symbol === symbol);
+    if (!o) throw new Error(`unknown ${symbol}`);
+    return o;
+  }
+  async getProduct(symbol: string) {
+    return { id: symbol === 'BTCUSD' ? 27 : 1, symbol, tickSize: 0.5, contractValue: CV };
+  }
+  async placeOrder(): Promise<never> {
+    throw new Error('orders go through PaperBroker');
+  }
+  placeStopOrder = this.placeOrder;
+  editStopOrder = this.placeOrder;
+  cancelOrder = this.placeOrder;
+  getOrder = this.placeOrder;
+  async getPositions() {
+    return [];
+  }
+  async getBalances() {
+    return [];
+  }
+}
+
+describe('CoveredPositionManager (paper fills on a fake market)', () => {
+  let market: FakeMarket;
+  let paper: PaperBroker;
+  let pm: CoveredPositionManager;
+
+  beforeEach(() => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-'));
+    market = new FakeMarket();
+    paper = new PaperBroker(market, path.join(dir, 'book.json'), 10_000);
+    // Only the fields the manager reads (vitest sets MODE=test, so the real config can't load here).
+    const cfg = {
+      UNDERLYING: 'BTC',
+      ST_FUTURE_SYMBOL: 'BTCUSD',
+      ST_CONTRACTS: 2,
+      ST_STRIKE_STEPS: 1,
+      ST_ROLL: true,
+      ST_ROLL_MINUTES: 10,
+      ST_MIN_MINUTES_TO_EXPIRY: 60,
+      MAX_BID_ASK_PCT: 0.25,
+      MIN_OI: 0,
+      ST_STATE_FILE: path.join(dir, 'state.json'),
+      ST_EXCHANGE_STOP: true,
+      ST_EXCHANGE_STOP_BUFFER_PCT: 0.002,
+      ST_EXCHANGE_STOP_TRIGGER: 'mark_price',
+    } as unknown as Config;
+    const exec = new OrderExecutor(paper, { orderType: 'limit_ioc', slippagePct: 0.03, retries: 1 });
+    const store = new JsonStore<SupertrendState>(path.join(dir, 'state.json'), EMPTY_SUPERTREND_STATE);
+    pm = new CoveredPositionManager(paper, exec, store, cfg, new Notifier('', ''));
+  });
+
+  it('BUY: long future + short call one strike OTM; stop at entry − premium', async () => {
+    await pm.onSignal('BUY', 0);
+    const pos = pm.position!;
+    expect(pos.direction).toBe('LONG');
+    expect(pos.future).toMatchObject({ side: 'BUY', size: 2, entryPrice: 50_000.5 });
+    expect(pos.option).toMatchObject({ type: 'CALL', side: 'SELL', size: 2, strike: 50_200 });
+    expect(pos.stopLevel).toBeCloseTo(50_000.5 - pos.option!.entryPrice);
+    const held = Object.fromEntries((await paper.getPositions()).map((p) => [p.symbol, p.size]));
+    expect(held).toEqual({ BTCUSD: 2, [pos.option!.symbol]: -2 });
+  });
+
+  it('price at the break-even → STOP_LOSS closes both legs, P&L ≈ 0 minus the spread paid', async () => {
+    await pm.onSignal('BUY', 0);
+    const stop = pm.position!.stopLevel!;
+    market.spot = stop + 50;
+    expect(await pm.checkExits()).toBeNull();
+    market.spot = stop - 1;
+    expect(await pm.checkExits()).toBe('STOP_LOSS');
+    expect(pm.position).toBeNull();
+    expect(await paper.getPositions()).toEqual([]);
+    expect(pm.state.trades[0]!.reason).toBe('STOP_LOSS');
+  });
+
+  it('opposite flip closes the LONG and opens a SHORT with a short put above-entry stop', async () => {
+    await pm.onSignal('BUY', 0);
+    await pm.onSignal('SELL', 1);
+    const pos = pm.position!;
+    expect(pm.state.trades[0]!.reason).toBe('REVERSAL');
+    expect(pos.direction).toBe('SHORT');
+    expect(pos.option).toMatchObject({ type: 'PUT', strike: 49_800 });
+    expect(pos.stopLevel).toBeCloseTo(pos.future.entryPrice + pos.option!.entryPrice);
+    expect(Object.fromEntries((await paper.getPositions()).map((p) => [p.symbol, p.size]))).toEqual({
+      BTCUSD: -2,
+      [pos.option!.symbol]: -2,
+    });
+  });
+
+  it('hourly status line: prices, both stops and open P&L', async () => {
+    expect(await pm.statusLine()).toBe('Position: flat');
+    await pm.onSignal('BUY', 0);
+    const line = await pm.statusLine();
+    expect(line).toContain('Position: LONG | BTCUSD BUY 50000.5 now 50000.0');
+    expect(line).toContain(`stop ${pm.position!.stopLevel!.toFixed(1)}, Delta stop ${pm.position!.exchangeStop}`);
+    expect(line).toMatch(/open P&L -?\$\d+\.\d{2}$/);
+  });
+
+  it('same-direction signal does nothing', async () => {
+    await pm.onSignal('BUY', 0);
+    const id = pm.position!.id;
+    await pm.onSignal('BUY', 1);
+    expect(pm.position!.id).toBe(id);
+  });
+
+  it('before expiry: buys the option back, sells the next expiry and moves the stop', async () => {
+    await pm.onSignal('BUY', 0);
+    const first = pm.position!.option!;
+    const nearExpiry = Date.parse(first.expiry) - 5 * 60_000;
+    market.expiry = new Date(Date.now() + 44 * HOUR); // next day's options are now listed
+    // The fake lists one expiry at a time: quote the old (decayed) option separately for the buy-back.
+    const realGetTicker = market.getTicker.bind(market);
+    market.getTicker = async (s: string) =>
+      s === first.symbol ? { symbol: s, productId: first.productId, bid: 1, ask: 3, mark: 2 } : realGetTicker(s);
+    expect(await pm.checkExits(nearExpiry)).toBe('ROLL');
+    const pos = pm.position!;
+    expect(pos.rolls).toBe(1);
+    expect(pos.option!.symbol).not.toBe(first.symbol);
+    expect(pos.realizedUsd).toBeGreaterThan(0); // sold high, bought back cheap
+    expect(pos.stopLevel!).toBeLessThan(pos.future.entryPrice - pos.option!.entryPrice); // booked premium lowers it
+    // The exchange stop followed the new break-even (same order, edited).
+    expect(pos.exchangeStop).toBe(Math.floor((pos.stopLevel! * 0.998) / 0.5) * 0.5);
+    expect((await paper.getOrder(pos.stopOrderId!)).state).toBe('pending');
+  });
+
+  describe('exchange stop on the future', () => {
+    it('is placed on open: reduce-only, opposite side, break-even − 0.2%, rounded down to the tick', async () => {
+      await pm.onSignal('BUY', 0);
+      const pos = pm.position!;
+      expect(pos.stopOrderId).toMatch(/^paper-stop-/);
+      expect(pos.exchangeStop).toBe(Math.floor((pos.stopLevel! * 0.998) / 0.5) * 0.5);
+      expect((await paper.getOrder(pos.stopOrderId!)).state).toBe('pending');
+    });
+
+    it('SHORT: stop above the break-even, rounded up', async () => {
+      await pm.onSignal('SELL', 0);
+      const pos = pm.position!;
+      expect(pos.exchangeStop).toBe(Math.ceil((pos.stopLevel! * 1.002) / 0.5) * 0.5);
+    });
+
+    it('fires on the exchange while the bot is away: bot then buys back the option, never closes the future twice', async () => {
+      await pm.onSignal('BUY', 0);
+      const pos = pm.position!;
+      market.spot = pos.exchangeStop! - 100; // gapped straight through both stops between two checks
+      expect(await pm.checkExits()).toBe('EXCHANGE_STOP');
+      expect(pm.position).toBeNull();
+      expect(await paper.getPositions()).toEqual([]); // future closed once by the stop, option bought back
+      const t = pm.state.trades[0]!;
+      expect(t.reason).toBe('EXCHANGE_STOP');
+      expect(t.futureExit).toBeCloseTo(pos.exchangeStop! - 100.5); // stop filled at the bid
+    });
+
+    it('bot hits the break-even first: cancels the exchange stop, then closes normally', async () => {
+      await pm.onSignal('BUY', 0);
+      const pos = pm.position!;
+      const stopId = pos.stopOrderId!;
+      market.spot = pos.stopLevel! - 1; // past the break-even, not yet the exchange stop
+      expect(await pm.checkExits()).toBe('STOP_LOSS');
+      expect((await paper.getOrder(stopId)).state).toBe('cancelled');
+      expect(await paper.getPositions()).toEqual([]);
+    });
+
+    it('reversal cancels the old stop and places a new one for the new side', async () => {
+      await pm.onSignal('BUY', 0);
+      const oldStop = pm.position!.stopOrderId!;
+      await pm.onSignal('SELL', 1);
+      expect((await paper.getOrder(oldStop)).state).toBe('cancelled');
+      const pos = pm.position!;
+      expect(pos.stopOrderId).not.toBe(oldStop);
+      expect(pos.exchangeStop!).toBeGreaterThan(pos.future.entryPrice);
+    });
+
+    it('a stop cancelled by hand on the exchange is placed again', async () => {
+      await pm.onSignal('BUY', 0);
+      const first = pm.position!.stopOrderId!;
+      await paper.cancelOrder(27, first);
+      await pm.checkExits();
+      expect(pm.position!.stopOrderId).not.toBe(first);
+      expect((await paper.getOrder(pm.position!.stopOrderId!)).state).toBe('pending');
+    });
+  });
+});

@@ -23,7 +23,7 @@ async function main() {
     orderType: config.ORDER_TYPE,
     slippagePct: config.ORDER_SLIPPAGE_PCT,
     retries: config.ORDER_RETRIES,
-  });
+  }, notify);
   const pm = new PositionManager(broker, executor, store, config, notify);
 
   if (pm.position) {

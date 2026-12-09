@@ -6,7 +6,10 @@ import type {
   OptionQuote,
   OrderRequest,
   OrderResult,
+  OrderStatus,
   ProductInfo,
+  Quote,
+  StopOrderRequest,
 } from '../../types.js';
 import { parseDdMmYy, timeframeMs } from '../../utils/time.js';
 import { DeltaClient } from './DeltaClient.js';
@@ -85,6 +88,18 @@ export class DeltaBroker implements IBroker {
     return out;
   }
 
+  async getTicker(symbol: string): Promise<Quote> {
+    const { result } = await this.client.get<any>(`/v2/tickers/${encodeURIComponent(symbol)}`);
+    if (!result) throw new Error(`No ticker for ${symbol}`);
+    return {
+      symbol,
+      productId: num(result.product_id),
+      bid: num(result.quotes?.best_bid),
+      ask: num(result.quotes?.best_ask),
+      mark: num(result.mark_price),
+    };
+  }
+
   async getProduct(symbol: string): Promise<ProductInfo> {
     const cached = this.productCache.get(symbol);
     if (cached) return cached;
@@ -114,6 +129,7 @@ export class DeltaBroker implements IBroker {
       body.time_in_force = 'ioc';
     }
     if (req.clientOrderId) body.client_order_id = req.clientOrderId.slice(0, 32);
+    if (req.reduceOnly) body.reduce_only = true;
 
     const { result } = await this.client.post<any>('/v2/orders', body);
     let order = result;
@@ -134,6 +150,42 @@ export class DeltaBroker implements IBroker {
       avgPrice: num(order.average_fill_price, req.limitPrice ?? 0),
       state: String(order.state),
     };
+  }
+
+  async placeStopOrder(req: StopOrderRequest): Promise<OrderStatus> {
+    const body: Record<string, unknown> = {
+      product_id: req.productId,
+      size: req.size,
+      side: req.side === 'BUY' ? 'buy' : 'sell',
+      order_type: 'market_order',
+      stop_order_type: 'stop_loss_order',
+      stop_price: String(req.stopPrice),
+      stop_trigger_method: req.trigger,
+      time_in_force: 'gtc',
+      reduce_only: true,
+    };
+    if (req.clientOrderId) body.client_order_id = req.clientOrderId.slice(0, 32);
+    const { result } = await this.client.post<any>('/v2/orders', body);
+    return this.toStatus(result);
+  }
+
+  async editStopOrder(productId: number, orderId: string, size: number, stopPrice: number): Promise<OrderStatus> {
+    const { result } = await this.client.put<any>('/v2/orders', {
+      id: Number(orderId),
+      product_id: productId,
+      size,
+      stop_price: String(stopPrice),
+    });
+    return this.toStatus(result);
+  }
+
+  async cancelOrder(productId: number, orderId: string): Promise<void> {
+    await this.client.delete('/v2/orders', { id: Number(orderId), product_id: productId });
+  }
+
+  async getOrder(orderId: string): Promise<OrderStatus> {
+    const { result } = await this.client.get<any>(`/v2/orders/${encodeURIComponent(orderId)}`, undefined, true);
+    return this.toStatus(result);
   }
 
   async getPositions(): Promise<BrokerPosition[]> {
@@ -158,6 +210,15 @@ export class DeltaBroker implements IBroker {
   }
 
   // ───────────── helpers ─────────────
+
+  private toStatus(o: any): OrderStatus {
+    return {
+      orderId: String(o?.id),
+      state: String(o?.state),
+      filledSize: num(o?.size) - num(o?.unfilled_size),
+      avgPrice: num(o?.average_fill_price),
+    };
+  }
 
   private toQuote(t: any): OptionQuote | null {
     const m = OPTION_SYMBOL.exec(String(t?.symbol ?? ''));

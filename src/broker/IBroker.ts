@@ -5,7 +5,10 @@ import type {
   OptionQuote,
   OrderRequest,
   OrderResult,
+  OrderStatus,
   ProductInfo,
+  Quote,
+  StopOrderRequest,
 } from '../types.js';
 
 /**
@@ -23,9 +26,16 @@ export interface IBroker {
   getOptionChain(underlying: string): Promise<OptionQuote[]>;
   /** Fresh quotes for specific option symbols. */
   getQuotes(symbols: string[]): Promise<Record<string, OptionQuote>>;
+  /** Best bid/ask/mark of any contract: futures or options. */
+  getTicker(symbol: string): Promise<Quote>;
   getProduct(symbol: string): Promise<ProductInfo>;
 
   placeOrder(req: OrderRequest): Promise<OrderResult>;
+  /** Reduce-only stop-market order kept on the exchange (works even when the bot is down). */
+  placeStopOrder(req: StopOrderRequest): Promise<OrderStatus>;
+  editStopOrder(productId: number, orderId: string, size: number, stopPrice: number): Promise<OrderStatus>;
+  cancelOrder(productId: number, orderId: string): Promise<void>;
+  getOrder(orderId: string): Promise<OrderStatus>;
   getPositions(): Promise<BrokerPosition[]>;
   getBalances(): Promise<Balance[]>;
 }

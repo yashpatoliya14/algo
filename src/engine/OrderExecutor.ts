@@ -1,6 +1,7 @@
 import type { IBroker } from '../broker/IBroker.js';
 import type { Side } from '../types.js';
 import { logger } from '../utils/logger.js';
+import type { Notifier } from '../utils/notifier.js';
 
 export interface ExecParams {
   orderType: 'limit_ioc' | 'market';
@@ -13,6 +14,7 @@ export interface LegSpec {
   productId: number;
   side: Side;
   size: number;
+  reduceOnly?: boolean;
 }
 
 export interface Fill {
@@ -30,6 +32,8 @@ export class LegFillError extends Error {
   }
 }
 
+const opposite = (side: Side): Side => (side === 'BUY' ? 'SELL' : 'BUY');
+
 const roundToTick = (price: number, tick: number, dir: 'up' | 'down') => {
   const steps = price / tick;
   const rounded = (dir === 'up' ? Math.ceil(steps - 1e-9) : Math.floor(steps + 1e-9)) * tick;
@@ -46,23 +50,38 @@ export class OrderExecutor {
   constructor(
     private readonly broker: IBroker,
     private readonly p: ExecParams,
+    /** When set, every fill and unwind is also sent to Telegram. */
+    private readonly notify?: Notifier,
   ) {}
 
+  private async say(level: 'info' | 'warn' | 'error', message: string): Promise<void> {
+    if (this.notify) await this.notify.send(level, message);
+    else logger[level](message);
+  }
+
   async openSpread(long: LegSpec, short: LegSpec): Promise<{ long: Fill; short: Fill }> {
-    const longFill = await this.executeLeg(long); // throws if it can't fill → nothing to unwind except partial
+    const [l, s] = await this.openPair(long, short);
+    return { long: l, short: s };
+  }
+
+  /**
+   * Opens `first`, then `second`. If `second` fails, whatever filled of it and all of `first`
+   * are reversed, so a failed open never leaves a lone leg behind.
+   */
+  async openPair(first: LegSpec, second: LegSpec): Promise<[Fill, Fill]> {
+    const firstFill = await this.executeLeg(first); // throws if it can't fill → nothing to unwind except partial
     try {
-      const shortFill = await this.executeLeg(short);
-      return { long: longFill, short: shortFill };
+      return [firstFill, await this.executeLeg(second)];
     } catch (err) {
-      const partialShort = err instanceof LegFillError ? err.filled.size : 0;
-      logger.error(`Short leg failed (${(err as Error).message}). Unwinding long leg…`);
-      if (partialShort > 0) {
-        await this.executeLeg({ ...short, side: 'BUY', size: partialShort }).catch((e) =>
-          logger.error(`UNWIND FAILED for ${short.symbol}: ${(e as Error).message} — CHECK MANUALLY`),
+      const partial = err instanceof LegFillError ? err.filled.size : 0;
+      await this.say('error', `Second leg ${second.symbol} failed (${(err as Error).message}). Unwinding ${first.symbol}…`);
+      if (partial > 0) {
+        await this.executeLeg({ ...second, side: opposite(second.side), size: partial }).catch((e) =>
+          this.say('error', `UNWIND FAILED for ${second.symbol}: ${(e as Error).message} — CHECK MANUALLY`),
         );
       }
-      await this.executeLeg({ ...long, side: 'SELL', size: longFill.size }).catch((e) =>
-        logger.error(`UNWIND FAILED for ${long.symbol}: ${(e as Error).message} — CHECK MANUALLY`),
+      await this.executeLeg({ ...first, side: opposite(first.side), size: firstFill.size }).catch((e) =>
+        this.say('error', `UNWIND FAILED for ${first.symbol}: ${(e as Error).message} — CHECK MANUALLY`),
       );
       throw err;
     }
@@ -83,7 +102,7 @@ export class OrderExecutor {
     for (let attempt = 0; attempt <= this.p.retries && remaining > 0; attempt++) {
       let limitPrice: number | undefined;
       if (this.p.orderType === 'limit_ioc') {
-        const q = (await this.broker.getQuotes([leg.symbol]))[leg.symbol]!;
+        const q = await this.broker.getTicker(leg.symbol);
         const slip = this.p.slippagePct * (attempt + 1);
         const ref = leg.side === 'BUY' ? (q.ask > 0 ? q.ask : q.mark) : q.bid > 0 ? q.bid : q.mark;
         if (!(ref > 0)) throw new LegFillError(`No price available for ${leg.symbol}`, this.fill(leg.size - remaining, cost));
@@ -100,10 +119,12 @@ export class OrderExecutor {
         size: remaining,
         orderType: this.p.orderType,
         limitPrice,
-        clientOrderId: `ema-${Date.now()}`,
+        clientOrderId: `bot-${Date.now()}`,
+        reduceOnly: leg.reduceOnly,
       });
-      logger.info(
-        `  ${leg.side} ${remaining}x ${leg.symbol} @ ${limitPrice ?? 'MKT'} → filled ${res.filledSize} @ ${res.avgPrice} (${res.state})`,
+      await this.say(
+        res.filledSize > 0 ? 'info' : 'warn',
+        `Order ${leg.side} ${remaining}x ${leg.symbol} @ ${limitPrice ?? 'MKT'} → filled ${res.filledSize} @ ${res.avgPrice} (${res.state})`,
       );
       cost += res.filledSize * res.avgPrice;
       remaining -= res.filledSize;

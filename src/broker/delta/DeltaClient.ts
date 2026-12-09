@@ -64,6 +64,9 @@ export class DeltaClient {
   post<T>(path: string, body: unknown) {
     return this.request<T>('POST', path, { body, auth: true });
   }
+  put<T>(path: string, body: unknown) {
+    return this.request<T>('PUT', path, { body, auth: true });
+  }
   delete<T>(path: string, body: unknown) {
     return this.request<T>('DELETE', path, { body, auth: true });
   }

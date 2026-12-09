@@ -12,12 +12,28 @@ On every closed **4H candle** the bot checks for an EMA 9 / EMA 15 crossover:
 The short strike is the first one out-of-the-money where **max profit ÷ max loss ≥ 1** (`MIN_RR`). If no strike qualifies, the trade is skipped.
 See [PLAN.md](PLAN.md) for the full design.
 
+**Second bot in this repo: 1H Supertrend + future + short 0DTE option** (`npm run start:supertrend`).
+On a Supertrend flip UP it buys the BTCUSD future and sells the nearest-expiry call; on a flip DOWN it sells the
+future and sells the nearest-expiry put. The stop sits at the break-even of the combined payoff and moves when the
+option is rolled. See [PLAN-SUPERTREND.md](PLAN-SUPERTREND.md).
+
 ## Setup
 
 ```bash
 npm install
-cp .env.example .env      # then edit .env
+cp .env.example .env      # then add API keys, Telegram token/chat ID, MODE
 ```
+
+### Configuration
+
+| Where | What |
+|---|---|
+| `.env` (git-ignored) | Secrets and run mode only: `MODE`, `DELTA_ENV`, `DELTA_API_KEY`, `DELTA_API_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` |
+| [src/config/settings.ts](src/config/settings.ts) (in git) | Every strategy setting, with a comment on each: Supertrend, strikes, size, stops, rolls, Telegram hourly status, EMA bot, backtests |
+
+Both are checked together at startup (zod); a bad value stops the bot with a clear message.
+To change a setting for one run only, set an environment variable with the same name, e.g. `ST_CONTRACTS=2 npm run start:supertrend`.
+On the VPS, change settings by committing `settings.ts` and deploying: `deploy.sh` resets the code to git, so a direct edit there would be lost.
 
 ## Commands
 
@@ -26,6 +42,9 @@ cp .env.example .env      # then edit .env
 | `npm run test:connection` | **Read-only health check. Places no orders.** Run this first. |
 | `npm run backtest` | Replays the strategy on Delta candles and writes `data/backtest-trades.csv` |
 | `npm start` | Runs the bot (`MODE=paper` by default) |
+| `npm run test:stop-order` | **Testnet only.** Checks Delta accepts the Supertrend bot's exchange stop (place, read, edit, cancel) |
+| `npm run start:supertrend` | Runs the Supertrend covered-option bot (own state file and paper book) |
+| `npm run backtest:supertrend` | Backtests the Supertrend bot and compares variants; writes `data/supertrend-backtest-trades.csv` |
 | `npm test` | Unit tests |
 | `npm run typecheck` | TypeScript check |
 
@@ -68,7 +87,7 @@ One-time VPS setup, as the same user as `VPS_USERNAME`:
 
 ```bash
 git clone https://github.com/yashpatoliya14/algo.git ~/algo
-cd ~/algo && cp .env.example .env && nano .env    # add API keys, MODE, etc.
+cd ~/algo && cp .env.example .env && nano .env    # API keys, Telegram, MODE
 bash deploy.sh                                     # first deploy by hand
 pm2 startup                                        # then run the command it prints (auto-start on reboot)
 ```
@@ -91,14 +110,16 @@ Install `pm2 install pm2-logrotate` so the log files don't grow forever.
 
 ```
 src/
-  config/          .env → validated config (zod)
+  config/          settings.ts (tuning) + .env (secrets) → validated config (zod)
   broker/          IBroker interface, DeltaBroker (live), PaperBroker (simulated fills), factory
   data/            closed-candle fetcher
-  indicators/      EMA
+  indicators/      EMA, ATR, Supertrend
   strategy/        signal (crossover), spreadBuilder (strikes + R:R), exitRules (70% TP / SL / expiry)
+                   supertrendSignal (flip), coveredBuilder (0DTE option pick), payoff (expiry payoff + break-even)
   engine/          OrderExecutor (leg ordering), PositionManager (state machine), Scheduler (4H job + TP monitor)
+                   CoveredPositionManager + SupertrendScheduler (Supertrend bot)
   store/           JSON state persistence
-  backtest/        Black-Scholes, backtest engine, runner
+  backtest/        Black-Scholes, backtest engines and runners (EMA spread, Supertrend)
   scripts/         testConnection
 tests/             vitest unit tests
 ```
@@ -109,5 +130,6 @@ Implement `src/broker/IBroker.ts` (candles, option chain, quotes, product, place
 
 ## Notes
 
+- Run only **one** bot per Delta account (or use sub-accounts): each bot's startup check treats BTC option positions it didn't open as a mismatch and halts.
 - Delta option prices are per 1 BTC. One BTC option contract on Delta India is 0.001 BTC, so P&L in $ = price change × 0.001 × contracts.
 - The backtest prices options with Black-Scholes at a constant IV, because historical option quotes aren't available from the public API. Treat its results as approximate.
