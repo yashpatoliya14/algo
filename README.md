@@ -15,6 +15,22 @@ Lots come from `LOTS` in `.env` (1 lot = 0.001 BTC); the option lots always matc
 A stop-market order also rests **on Delta** a little beyond the bot's stop, so the future is protected even when the bot or VPS is down. It is cancelled whenever the trade closes, and at every start the bot cancels any of its own stop orders left on Delta (stop orders you placed by hand are not touched).
 Telegram gets a start message, every open and close, a status report every 4 hours, and alerts.
 
+## Telegram control (owner only)
+
+Only the Telegram user in `TELEGRAM_ADMIN_ID` (`.env`) can control the bot. Everyone else who presses Start on the bot only receives the messages; their commands and button presses are refused (checked by user, so this also holds in groups).
+
+Send `/panel` (or `/start`) to the bot to get the control panel:
+
+| Button / command | What it does |
+|---|---|
+| ▶️ **Start** | Asks to confirm, then resumes trading and **opens right away in the current Supertrend direction** (covered call if UP, covered put if DOWN), even if this trend was already traded |
+| ⏹ **Stop** | Asks to confirm, then closes the open position (option, future, and the stop order on Delta) and opens nothing more, not even on a flip, until Start. Stays stopped across restarts |
+| ➖ / ➕ then ✅ **Apply** | Changes the lots (1 to `TG_MAX_LOTS`): written to `LOTS` in `.env` and the open position is resized at once |
+| `/lots N` | Same, in one message |
+| 📊 **Status** / `/status` | Status report, sent only to you |
+
+Start, Stop and lots changes are announced to every subscriber.
+
 ## Backtest (`npm run backtest`)
 
 Delta BTCUSD 4H candles, 7 Nov 2024 → 10 Dec 2026 (763 days, BTC 76,094 → 47,228, −38%). P&L in **points** = USD per 1 BTC of position; with `LOTS=1` (0.001 BTC) divide by 1,000 for dollars.
@@ -56,7 +72,7 @@ cp .env.example .env      # then add LOTS, Telegram token/chat ID, Delta API key
 
 | Where | What |
 |---|---|
-| `.env` (git-ignored) | `LOTS` (1 lot = 0.001 BTC), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `DELTA_API_KEY`, `DELTA_API_SECRET` only |
+| `.env` (git-ignored) | `LOTS` (1 lot = 0.001 BTC), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_ADMIN_ID` (owner), `DELTA_API_KEY`, `DELTA_API_SECRET` only |
 | [src/config/settings.ts](src/config/settings.ts) (in git) | `MODE` (paper/live), `DELTA_ENV` and every strategy setting, with a comment on each: Supertrend, strikes, size, stops, rolls, Telegram status interval (`TG_STATUS_EVERY_HOURS`), backtest |
 
 Any setting can also be put in `.env` under the same name (e.g. `MODE=live`); `.env` wins. Both are checked together at startup (zod); a bad value stops the bot with a clear message.

@@ -11,6 +11,8 @@ import {
   type SupertrendState,
 } from '../src/engine/CoveredPositionManager.js';
 import { OrderExecutor } from '../src/engine/OrderExecutor.js';
+import type { SupertrendScheduler } from '../src/engine/SupertrendScheduler.js';
+import { setEnvValue, TelegramControl } from '../src/engine/telegramControl.js';
 import { JsonStore } from '../src/store/state.js';
 import type { OptionQuote, Quote } from '../src/types.js';
 import { Notifier } from '../src/utils/notifier.js';
@@ -110,11 +112,16 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
       ST_EXCHANGE_STOP: true,
       ST_EXCHANGE_STOP_BUFFER_PCT: 0.002,
       ST_EXCHANGE_STOP_TRIGGER: 'mark_price',
+      TG_MAX_LOTS: 20,
+      BT_CONTRACT_VALUE: CV,
+      MODE: 'paper',
     } as unknown as Config;
     const exec = new OrderExecutor(paper, { orderType: 'limit_ioc', slippagePct: 0.03, retries: 1 });
     const store = new JsonStore<SupertrendState>(path.join(dir, 'state.json'), EMPTY_SUPERTREND_STATE);
     pm = new CoveredPositionManager(paper, exec, store, cfg, new Notifier('', ''));
+    envFile = path.join(dir, '.env');
   });
+  let envFile: string;
 
   it('BUY: long future + short call one strike OTM; stop at entry − premium', async () => {
     await pm.onSignal('BUY', 0);
@@ -418,5 +425,69 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
     await pm.onSignal('SELL', 1);
     const short = pm.position!;
     expect(short.stopLevel).toBeCloseTo(short.future.entryPrice + short.option!.entryPrice + 100);
+  });
+
+  describe('Telegram controls (owner)', () => {
+    let trend: 'UP' | 'DOWN' = 'UP';
+    const scheduler = {
+      exclusive: <T>(fn: () => Promise<T>) => fn(),
+      currentTrend: async () => ({ trend, since: Math.floor(Date.now() / 1000) - 3600 }),
+    } as unknown as SupertrendScheduler;
+    const control = () => new TelegramControl(new Notifier('', ''), pm, cfg, () => scheduler, envFile);
+
+    it('Stop closes the open position, removes the Delta stop and blocks new trades, even on a flip', async () => {
+      await pm.onSignal('BUY', 0);
+      await control().stop();
+      expect(pm.position).toBeNull();
+      expect(pm.state.paused).toBe(true);
+      expect(pm.state.trades.at(-1)!.reason).toBe('MANUAL');
+      expect(await paper.getPositions()).toEqual([]);
+      expect(await paper.getOpenStopOrders(27)).toEqual([]);
+      await pm.onSignal('SELL', 1);
+      expect(pm.position).toBeNull();
+    });
+
+    it('Start opens at once in the current Supertrend direction, even if this trend was already traded', async () => {
+      await pm.onSignal('BUY', 0);
+      await control().stop();
+      trend = 'DOWN';
+      await control().start();
+      expect(pm.state.paused).toBe(false);
+      expect(pm.position!.direction).toBe('SHORT');
+      expect(pm.position!.option!.type).toBe('PUT');
+      trend = 'UP';
+      await control().stop();
+      await control().start(); // the UP trend was traded already: Start still enters
+      expect(pm.position!.direction).toBe('LONG');
+    });
+
+    it('the stop survives a restart (saved in the state)', async () => {
+      await control().stop();
+      const again = new JsonStore<SupertrendState>(cfg.ST_STATE_FILE, EMPTY_SUPERTREND_STATE).load();
+      expect(again.paused).toBe(true);
+    });
+
+    it('Lots: saved to LOTS in .env and the open position resized now', async () => {
+      fs.writeFileSync(envFile, '# lots\nLOTS=2\nTELEGRAM_CHAT_ID=1\n');
+      await pm.onSignal('BUY', 0);
+      await control().applyLots(3);
+      expect(fs.readFileSync(envFile, 'utf8')).toBe('# lots\nLOTS=3\nTELEGRAM_CHAT_ID=1\n');
+      expect(pm.position!.future.size).toBe(3);
+      expect(pm.position!.option!.size).toBe(3);
+      expect(await control().applyLots(21)).toContain('1 to 20');
+      expect(await control().applyLots(0)).toContain('1 to 20');
+      expect(pm.position!.future.size).toBe(3);
+    });
+  });
+});
+
+describe('setEnvValue', () => {
+  it('replaces the line, or appends it, and keeps the rest', () => {
+    const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'env-')), '.env');
+    setEnvValue(f, 'LOTS', '4');
+    expect(fs.readFileSync(f, 'utf8')).toBe('LOTS=4\n');
+    fs.writeFileSync(f, 'A=1\nLOTS=4   # note\nB=2');
+    setEnvValue(f, 'LOTS', '5');
+    expect(fs.readFileSync(f, 'utf8')).toBe('A=1\nLOTS=5\nB=2');
   });
 });

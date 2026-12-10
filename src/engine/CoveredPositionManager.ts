@@ -40,6 +40,8 @@ export interface SupertrendState {
   lastProcessedCandle: number | null;
   lastSignal: Signal | null;
   trades: CoveredTrade[];
+  /** Stopped from Telegram: no new trades (not even on a flip) until Start is pressed. Kept across restarts. */
+  paused: boolean;
 }
 
 export const EMPTY_SUPERTREND_STATE: SupertrendState = {
@@ -47,6 +49,7 @@ export const EMPTY_SUPERTREND_STATE: SupertrendState = {
   lastProcessedCandle: null,
   lastSignal: null,
   trades: [],
+  paused: false,
 };
 
 const directionFor = (signal: Signal): CoveredDirection => (signal === 'BUY' ? 'LONG' : 'SHORT');
@@ -125,12 +128,39 @@ export class CoveredPositionManager {
     this.store.save(this.state);
   }
 
+  // ───────────── Telegram controls (owner only; called under the scheduler lock) ─────────────
+
+  /** Stop: no new trades until start(); closes the open position (option, future, Delta stop). */
+  async stopStrategy(): Promise<{ closed: boolean; ok: boolean }> {
+    this.state.paused = true;
+    this.save();
+    if (!this.state.position) return { closed: false, ok: true };
+    const ok = await this.closePosition('MANUAL');
+    return { closed: true, ok };
+  }
+
+  /** Start: allow trading again. The caller then enters the current trend. */
+  startStrategy(): void {
+    this.state.paused = false;
+    this.save();
+  }
+
+  /** New size from Telegram: used by every new position; an open one is resized now. */
+  async setLots(lots: number): Promise<void> {
+    this.cfg.ST_CONTRACTS = lots;
+    if (this.state.position) await this.syncLots();
+  }
+
   // ───────────── signals ─────────────
 
   async onSignal(signal: Signal, candleTime: number): Promise<void> {
     this.state.lastSignal = signal;
     if (this.halted) {
       await this.notify.warn(`Signal ${signal} ignored: bot is HALTED (position mismatch). Fix and restart.`);
+      return;
+    }
+    if (this.state.paused) {
+      await this.notify.info(`Signal ${signal} ignored: the strategy is STOPPED from Telegram (press Start to resume).`);
       return;
     }
     const pos = this.state.position;
@@ -146,12 +176,13 @@ export class CoveredPositionManager {
    * At startup, when flat: open in the CURRENT Supertrend direction instead of waiting for the next flip.
    * Skipped when a trade was already opened in this trend (e.g. it was stopped at break-even): after a stop
    * the bot stays flat until the next flip, also across restarts.
+   * `force` (Start pressed in Telegram) enters even then.
    */
-  async enterCurrentTrend(trend: 'UP' | 'DOWN', sinceSec: number): Promise<boolean> {
-    if (this.halted || this.state.position) return false;
+  async enterCurrentTrend(trend: 'UP' | 'DOWN', sinceSec: number, force = false): Promise<boolean> {
+    if (this.halted || this.state.position || this.state.paused) return false;
     const signal: Signal = trend === 'UP' ? 'BUY' : 'SELL';
     const since = fmtTime(sinceSec * 1000);
-    const traded = this.state.trades.find((t) => Date.parse(t.openedAt) >= sinceSec * 1000);
+    const traded = force ? undefined : this.state.trades.find((t) => Date.parse(t.openedAt) >= sinceSec * 1000);
     if (traded) {
       await this.notify.info(
         `Supertrend ${trend} since ${since}, but a ${traded.direction} trade in this trend already closed ` +
@@ -159,12 +190,18 @@ export class CoveredPositionManager {
       );
       return false;
     }
-    await this.notify.info(`Start-up entry: Supertrend is ${trend} since ${since} → opening ${directionFor(signal)} now.`);
+    await this.notify.info(
+      `${force ? 'Start pressed' : 'Start-up entry'}: Supertrend is ${trend} since ${since} → opening ${directionFor(signal)} now.`,
+    );
     this.state.lastSignal = signal;
-    return this.open(signal, sinceSec, `Trend ${trend} at start-up`);
+    return this.open(signal, sinceSec, force ? `Started from Telegram · trend ${trend}` : `Trend ${trend} at start-up`);
   }
 
   async open(signal: Signal, candleTime: number, why = `Supertrend ${signal}`): Promise<boolean> {
+    if (this.state.paused) {
+      await this.notify.info(`Strategy STOPPED from Telegram — not opening a ${signal} position.`);
+      return false;
+    }
     if (fs.existsSync(KILL_SWITCH_FILE)) {
       await this.notify.warn(`KILL_SWITCH file present — not opening a ${signal} position.`);
       return false;

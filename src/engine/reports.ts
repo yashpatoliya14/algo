@@ -45,6 +45,7 @@ export function startReport(
   cfg: Config,
   pos: CoveredPosition | null,
   check: 'ok' | 'halted' | 'skipped',
+  paused = false,
 ): string {
   const strike = cfg.ST_STRIKE_STEPS === 0 ? 'ATM' : `${cfg.ST_STRIKE_STEPS} OTM`;
   const stop = cfg.ST_EXCHANGE_STOP
@@ -53,7 +54,9 @@ export function startReport(
   const position = pos
     ? `📌 Open position restored: <b>${pos.direction}</b> ${esc(pos.future.symbol)}` +
       (pos.option ? ` + ${esc(pos.option.symbol)}` : '')
-    : cfg.ST_ENTER_ON_START
+    : paused
+      ? '⏹ Strategy is STOPPED (from Telegram) — no trades until Start is pressed.'
+      : cfg.ST_ENTER_ON_START
       ? '📌 Flat — checking the current trend for an entry.'
       : '📌 Flat — waiting for the next Supertrend flip.';
   const checkLine = {
@@ -120,6 +123,7 @@ export function statusReport(
   snap: PositionSnapshot | null,
   totals: TradeTotals,
   halted: boolean,
+  paused = false,
 ): string {
   const trend = market.trend === 'UP' ? '▲ UP' : market.trend === 'DOWN' ? '▼ DOWN' : '—';
   const parts = [
@@ -144,7 +148,9 @@ export function statusReport(
     items.push(['Open P&L', money(snap.openPnl)]);
     parts.push(`${icon(pos.direction)} <b>Position: ${pos.direction}</b>${halted ? ' ⛔ HALTED' : ''}`, rows(items));
   } else {
-    parts.push(`⚪ <b>Position:</b> Flat${halted ? ' ⛔ HALTED' : ' — waiting for the next flip'}`);
+    parts.push(
+      `⚪ <b>Position:</b> Flat${halted ? ' ⛔ HALTED' : paused ? ' — ⏹ strategy STOPPED (Start in Telegram to resume)' : ' — waiting for the next flip'}`,
+    );
   }
   parts.push(totalsLine(totals), footer(cfg));
   return parts.join('\n\n');

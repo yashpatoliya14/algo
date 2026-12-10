@@ -168,3 +168,76 @@ describe('Notifier', () => {
     });
   });
 });
+
+describe('owner-only controls', () => {
+  const owner = 111, stranger = 999;
+  const msg = (id: number, from: number, text: string) => ({
+    update_id: id,
+    message: { chat: { id: from, type: 'private', first_name: 'U' + from }, from: { id: from }, text },
+  });
+  const press = (id: number, from: number, data: string) => ({
+    update_id: id,
+    callback_query: { id: 'cb' + id, from: { id: from }, data, message: { chat: { id: from, type: 'private' }, message_id: 7 } },
+  });
+  const telegram = (updates: object[]) =>
+    vi.fn(async (url: string) =>
+      url.endsWith('/getUpdates') ? new Response(JSON.stringify({ ok: true, result: updates.splice(0) })) : new Response('{}'),
+    );
+  const calls = (fetch: ReturnType<typeof vi.fn>, method: string) =>
+    fetch.mock.calls
+      .filter((c) => String(c[0]).endsWith('/' + method))
+      .map((c) => JSON.parse(String((c as unknown as [string, RequestInit])[1].body)));
+
+  it('the owner\'s commands and buttons reach the handler', async () => {
+    const fetch = telegram([msg(1, owner, '/lots 3'), press(2, owner, 'stop:yes')]);
+    vi.stubGlobal('fetch', fetch);
+    const n = new Notifier('T', String(owner), '[S]', { adminIds: [String(owner)] });
+    const seen: unknown[] = [];
+    n.onControl(async (e) => void seen.push(e));
+    await n.pollOnce();
+    expect(seen).toEqual([
+      { kind: 'command', name: '/lots', args: ['3'], fromId: '111', chatId: '111' },
+      { kind: 'button', data: 'stop:yes', fromId: '111', chatId: '111', messageId: 7, callbackId: 'cb2' },
+    ]);
+  });
+
+  it('anyone else is refused: no handler call, a "only the owner" reply', async () => {
+    const fetch = telegram([msg(1, stranger, '/lots 50'), press(2, stranger, 'stop:yes'), msg(3, stranger, '/panel')]);
+    vi.stubGlobal('fetch', fetch);
+    const n = new Notifier('T', String(owner), '[S]', { adminIds: [String(owner)], openSubscribe: true });
+    const handler = vi.fn(async () => {});
+    n.onControl(handler);
+    await n.pollOnce();
+    expect(handler).not.toHaveBeenCalled();
+    expect(calls(fetch, 'sendMessage').map((b) => b.text)).toEqual([
+      expect.stringContaining('Only the owner'),
+      expect.stringContaining('Only the owner'),
+    ]);
+    expect(calls(fetch, 'answerCallbackQuery')[0]).toMatchObject({ callback_query_id: 'cb2', show_alert: true });
+  });
+
+  it('in a group, only the owner\'s own presses count (checked by user, not chat)', async () => {
+    const group = -100;
+    const fetch = telegram([
+      { update_id: 1, callback_query: { id: 'a', from: { id: stranger }, data: 'stop:yes', message: { chat: { id: group, type: 'group' }, message_id: 1 } } },
+      { update_id: 2, callback_query: { id: 'b', from: { id: owner }, data: 'stop:yes', message: { chat: { id: group, type: 'group' }, message_id: 1 } } },
+    ]);
+    vi.stubGlobal('fetch', fetch);
+    const n = new Notifier('T', String(group), '[S]', { adminIds: [String(owner)] });
+    const handler = vi.fn(async () => {});
+    n.onControl(handler);
+    await n.pollOnce();
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0]).toEqual([expect.objectContaining({ fromId: '111', chatId: '-100' })]);
+  });
+
+  it('the owner\'s /start subscribes and opens the control panel', async () => {
+    const fetch = telegram([msg(1, owner, '/start')]);
+    vi.stubGlobal('fetch', fetch);
+    const n = new Notifier('T', '', '[S]', { adminIds: [String(owner)], openSubscribe: true });
+    const handler = vi.fn(async () => {});
+    n.onControl(handler);
+    await n.pollOnce();
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ kind: 'command', name: '/panel' }));
+  });
+});

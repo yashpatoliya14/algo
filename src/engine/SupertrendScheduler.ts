@@ -83,7 +83,7 @@ export class SupertrendScheduler {
           this.pm.state.lastProcessedCandle = last.time;
         }
 
-        if (startup && this.cfg.ST_ENTER_ON_START && !this.pm.position) {
+        if (startup && this.cfg.ST_ENTER_ON_START && !this.pm.position && !this.pm.state.paused) {
           const t = currentTrend(candles, this.cfg.ST_ATR_PERIOD, this.cfg.ST_FACTOR);
           if (t.trend && t.since !== null) await this.pm.enterCurrentTrend(t.trend, t.since);
         }
@@ -99,9 +99,35 @@ export class SupertrendScheduler {
       .catch((err) => this.notify.error(`Candle job error: ${(err as Error).message}`));
   }
 
+  /** Runs `fn` alone: never at the same time as the candle job, the monitor or another control action. */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.lock.run(fn);
+  }
+
+  /** Current Supertrend direction and since when (closed candles). Call inside exclusive(). */
+  async currentTrend(): Promise<{ trend: 'UP' | 'DOWN' | null; since: number | null }> {
+    const candles = await fetchClosedCandles(this.broker, this.cfg.ST_FUTURE_SYMBOL, this.cfg.ST_TIMEFRAME, this.cfg.ST_WARMUP_CANDLES);
+    return currentTrend(candles, this.cfg.ST_ATR_PERIOD, this.cfg.ST_FACTOR);
+  }
+
+  /** The status report as HTML (price, Supertrend, position, totals), e.g. for a reply to the owner. */
+  async statusHtml(): Promise<string> {
+    const candles = await fetchClosedCandles(this.broker, this.cfg.ST_FUTURE_SYMBOL, this.cfg.ST_TIMEFRAME, this.cfg.ST_WARMUP_CANDLES);
+    const f = detectFlip(candles, this.cfg.ST_ATR_PERIOD, this.cfg.ST_FACTOR);
+    const snap = await this.pm.snapshot().catch(() => null);
+    return statusReport(
+      this.cfg,
+      { price: candles.at(-1)?.close ?? 0, line: f.line, trend: f.trend },
+      snap,
+      tradeTotals(this.pm.state.trades),
+      this.pm.halted,
+      this.pm.state.paused,
+    );
+  }
+
   async sendStatus(market: { price: number; line: number; trend: 'UP' | 'DOWN' | null }): Promise<void> {
     const snap = await this.pm.snapshot().catch(() => null);
-    const html = statusReport(this.cfg, market, snap, tradeTotals(this.pm.state.trades), this.pm.halted);
+    const html = statusReport(this.cfg, market, snap, tradeTotals(this.pm.state.trades), this.pm.halted, this.pm.state.paused);
     await this.notify.report(html, `Status report sent | ${await this.pm.statusLine().catch(() => 'position n/a')}`);
   }
 

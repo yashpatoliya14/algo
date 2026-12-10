@@ -7,6 +7,7 @@ import { CoveredPositionManager, EMPTY_SUPERTREND_STATE, type SupertrendState } 
 import { OrderExecutor } from './engine/OrderExecutor.js';
 import { startReport } from './engine/reports.js';
 import { SupertrendScheduler } from './engine/SupertrendScheduler.js';
+import { TelegramControl } from './engine/telegramControl.js';
 import { JsonStore } from './store/state.js';
 import { logger } from './utils/logger.js';
 import { Notifier } from './utils/notifier.js';
@@ -46,6 +47,8 @@ async function main() {
     notify,
   );
   pm = new CoveredPositionManager(broker, executor, store, config, notify);
+  // Owner-only Telegram controls: Start / Stop / Lots / Status (TELEGRAM_ADMIN_ID).
+  new TelegramControl(notify, pm, config, () => scheduler, path.resolve('.env')).attach();
   if (pm.position) {
     logger.info(`Restored open ${pm.position.direction}: ${pm.position.future.symbol} + ${pm.position.option?.symbol ?? 'no option'}`);
   }
@@ -75,7 +78,10 @@ async function main() {
     await pm.syncLots().catch((err) => notify.error(`Resize to LOTS=${config.ST_CONTRACTS} failed: ${(err as Error).message}`));
   }
 
-  await notify.report(startReport(config, pm.position, check), `Supertrend bot started (${config.MODE}), startup check: ${check}`);
+  await notify.report(
+    startReport(config, pm.position, check, pm.state.paused),
+    `Supertrend bot started (${config.MODE}), startup check: ${check}${pm.state.paused ? ', strategy STOPPED from Telegram' : ''}`,
+  );
   scheduler = new SupertrendScheduler(broker, pm, config, notify);
   await scheduler.start();
 }
@@ -83,8 +89,9 @@ async function main() {
 const notify = new Notifier(config.TELEGRAM_BOT_TOKEN, config.TELEGRAM_CHAT_ID, '[Supertrend]', {
   subscribersFile: path.resolve(config.TG_SUBSCRIBERS_FILE),
   openSubscribe: config.TG_OPEN_SUBSCRIBE,
+  adminIds: config.telegramAdminIds,
 });
-// Read /start and /stop sent to the bot, so anyone who presses Start gets the updates (TG_OPEN_SUBSCRIBE).
+// Read /start and /stop sent to the bot (anyone who presses Start gets the updates) and the owner's controls.
 notify.listen();
 
 main().catch(async (err) => {

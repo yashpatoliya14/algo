@@ -24,6 +24,8 @@ const schema = z
     DELTA_API_SECRET: z.string().default(''),
     TELEGRAM_BOT_TOKEN: z.string().default(''),
     TELEGRAM_CHAT_ID: z.string().default(''),
+    TELEGRAM_ADMIN_ID: z.string().default(''),
+    TG_MAX_LOTS: int.min(1),
 
     UNDERLYING: z.string(),
     EXPIRY_TIME_UTC: z.string().regex(/^\d{2}:\d{2}$/),
@@ -109,6 +111,11 @@ function load() {
     ...c,
     deltaBaseUrl: (c.DELTA_BASE_URL || DELTA_URLS[c.DELTA_ENV]).replace(/\/$/, ''),
     hasApiKeys: c.DELTA_API_KEY.length > 0 && c.DELTA_API_SECRET.length > 0,
+    /** Who may control the bot from Telegram: only TELEGRAM_ADMIN_ID (empty = nobody; messages still go out). */
+    telegramAdminIds: c.TELEGRAM_ADMIN_ID
+      .split(',')
+      .map((x) => x.trim())
+      .filter((x) => /^\d+$/.test(x)),
   };
 }
 

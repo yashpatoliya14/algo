@@ -54,6 +54,8 @@ export const settings = {
   // TELEGRAM_CHAT_ID. false = only the chat IDs in TELEGRAM_CHAT_ID receive anything.
   TG_OPEN_SUBSCRIBE: true,
   TG_SUBSCRIBERS_FILE: 'data/telegram-subscribers.json', // chats that pressed Start (kept across restarts)
+  // The owner (TELEGRAM_ADMIN_ID in .env) controls the bot from Telegram: /panel → Start, Stop, Lots, Status.
+  TG_MAX_LOTS: 20, // highest LOTS the owner can set from Telegram (guards against a typo)
 
   // Backtest (npm run backtest)
   ST_BT_IV: 0.6, // constant IV for Black-Scholes option prices

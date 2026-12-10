@@ -15,7 +15,20 @@ export interface NotifierOptions {
   subscribersFile?: string;
   /** true = anyone who presses Start (or sends /start) gets every message; false = only TELEGRAM_CHAT_ID. */
   openSubscribe?: boolean;
+  /** Telegram user IDs allowed to control the strategy (buttons, /lots). Everyone else only receives messages. */
+  adminIds?: string[];
 }
+
+/** A command or button press from an admin, handed to onControl(). */
+export type ControlEvent =
+  | { kind: 'command'; name: string; args: string[]; fromId: string; chatId: string }
+  | { kind: 'button'; data: string; fromId: string; chatId: string; messageId: number; callbackId: string };
+
+/** Inline keyboard: rows of [label, callback data]. */
+export type Buttons = [string, string][][];
+
+/** Commands only the admin may send (any other text is ignored). */
+const CONTROL_COMMANDS = new Set(['/panel', '/menu', '/lots', '/status']);
 
 interface SubscriberFile {
   chats: Record<string, string>; // chat id → who (for the log / test:telegram)
@@ -25,9 +38,13 @@ interface SubscriberFile {
 type TgChat = { id: number; type: string; username?: string; title?: string; first_name?: string };
 type TgUpdate = {
   update_id: number;
-  message?: { chat: TgChat; text?: string };
+  message?: { chat: TgChat; text?: string; from?: { id: number } };
   my_chat_member?: { chat: TgChat; new_chat_member?: { status?: string } };
+  callback_query?: { id: string; from: { id: number }; data?: string; message?: { chat: TgChat; message_id: number } };
 };
+
+const keyboard = (b?: Buttons) =>
+  b ? { inline_keyboard: b.map((row) => row.map(([text, data]) => ({ text, callback_data: data }))) } : undefined;
 
 const who = (c: TgChat) => `${c.type} ${c.username ? '@' + c.username : (c.title ?? c.first_name ?? '')}`.trim();
 
@@ -48,6 +65,8 @@ export class Notifier {
   private subs: SubscriberFile = { chats: {}, offset: 0 };
   private listening = false;
   private pollAbort?: AbortController;
+  private readonly adminIds: Set<string>;
+  private controlHandler?: (e: ControlEvent) => Promise<void>;
 
   constructor(
     private readonly botToken: string,
@@ -61,6 +80,7 @@ export class Notifier {
       .filter(Boolean);
     this.subscribersFile = opts.subscribersFile;
     this.openSubscribe = opts.openSubscribe ?? false;
+    this.adminIds = new Set((opts.adminIds ?? []).map(String).filter(Boolean));
     this.loadSubscribers();
   }
 
@@ -94,11 +114,23 @@ export class Notifier {
     await this.telegram(html);
   }
 
-  // ───────── /start subscriptions ─────────
+  // ───────── /start subscriptions and admin controls ─────────
 
-  /** Starts reading the bot's messages in the background: /start subscribes a chat, /stop unsubscribes it. */
+  /** Receives the admin's commands and button presses (others are refused before this is called). */
+  onControl(handler: (e: ControlEvent) => Promise<void>): void {
+    this.controlHandler = handler;
+  }
+
+  isAdmin(userId: string | number): boolean {
+    return this.adminIds.has(String(userId));
+  }
+
+  /**
+   * Starts reading the bot's messages in the background: /start subscribes a chat, /stop unsubscribes it,
+   * and the admin's commands and buttons go to onControl().
+   */
   listen(): void {
-    if (!this.botToken || !this.openSubscribe || this.listening) return;
+    if (!this.botToken || (!this.openSubscribe && this.adminIds.size === 0) || this.listening) return;
     this.listening = true;
     void (async () => {
       while (this.listening) {
@@ -126,7 +158,7 @@ export class Notifier {
         body: JSON.stringify({
           offset: this.subs.offset,
           timeout: timeoutSec,
-          allowed_updates: ['message', 'my_chat_member'],
+          allowed_updates: ['message', 'my_chat_member', 'callback_query'],
         }),
         signal: abort.signal,
       });
@@ -152,17 +184,61 @@ export class Notifier {
   }
 
   private async handleUpdate(u: TgUpdate): Promise<void> {
+    const cq = u.callback_query;
+    if (cq) {
+      const chatId = String(cq.message?.chat.id ?? cq.from.id);
+      if (!this.isAdmin(cq.from.id) || !cq.message) {
+        logger.warn(`Telegram: button "${cq.data ?? ''}" from user ${cq.from.id} refused (not an admin)`);
+        await this.answerCallback(cq.id, '⛔ Only the owner can control the strategy.', true);
+        return;
+      }
+      if (!this.controlHandler) {
+        await this.answerCallback(cq.id, '⏳ The bot is still starting — try again in a minute.', true);
+        return;
+      }
+      await this.runControl({
+        kind: 'button',
+        data: cq.data ?? '',
+        fromId: String(cq.from.id),
+        chatId,
+        messageId: cq.message.message_id,
+        callbackId: cq.id,
+      });
+      return;
+    }
     if (u.message) {
       const chat = u.message.chat;
-      const cmd = (u.message.text ?? '').trim().split(/\s+/)[0]?.replace(/@\w+$/, '').toLowerCase();
+      const words = (u.message.text ?? '').trim().split(/\s+/);
+      const cmd = words[0]?.replace(/@\w+$/, '').toLowerCase() ?? '';
+      const fromId = String(u.message.from?.id ?? chat.id);
+      const admin = this.isAdmin(fromId);
+      if (CONTROL_COMMANDS.has(cmd)) {
+        if (!admin) {
+          logger.warn(`Telegram: ${cmd} from user ${fromId} refused (not an admin)`);
+          await this.sendTo(String(chat.id), '⛔ Only the owner can control the strategy. You will keep receiving the updates.');
+          return;
+        }
+        if (!this.controlHandler) {
+          await this.sendTo(String(chat.id), '⏳ The bot is still starting — try again in a minute.');
+          return;
+        }
+        await this.runControl({ kind: 'command', name: cmd, args: words.slice(1), fromId, chatId: String(chat.id) });
+        return;
+      }
       if (cmd === '/start') {
-        const isNew = this.subscribe(chat);
-        await this.sendTo(
-          String(chat.id),
-          isNew
-            ? '✅ <b>Subscribed</b> to Supertrend bot updates (start, trades, status, alerts).\nSend /stop to unsubscribe.'
-            : '✅ You are already subscribed. Send /stop to unsubscribe.',
-        );
+        if (this.openSubscribe || this.fixedChatIds.includes(String(chat.id))) {
+          const isNew = this.openSubscribe ? this.subscribe(chat) : false;
+          await this.sendTo(
+            String(chat.id),
+            isNew
+              ? '✅ <b>Subscribed</b> to Supertrend bot updates (start, trades, status, alerts).\nSend /stop to unsubscribe.'
+              : '✅ You are subscribed. Send /stop to unsubscribe.',
+          );
+        }
+        // The owner also gets the control panel.
+        if (admin && this.controlHandler) {
+          await this.runControl({ kind: 'command', name: '/panel', args: [], fromId, chatId: String(chat.id) });
+        }
       } else if (cmd === '/stop') {
         this.unsubscribe(String(chat.id), 'sent /stop');
         const fixed = this.fixedChatIds.includes(String(chat.id));
@@ -227,14 +303,60 @@ export class Notifier {
     }
   }
 
+  private async runControl(e: ControlEvent): Promise<void> {
+    try {
+      await this.controlHandler!(e);
+    } catch (err) {
+      logger.error(`Telegram control "${e.kind === 'button' ? e.data : e.name}" failed: ${(err as Error).message}`);
+      await this.sendTo(e.chatId, `⚠️ Failed: ${esc((err as Error).message)}`);
+    }
+  }
+
   // ───────── sending ─────────
+
+  /** Removes the "loading" state of a pressed button; `alert` shows the text as a pop-up. */
+  async answerCallback(callbackId: string, text?: string, alert = false): Promise<void> {
+    await this.api('answerCallbackQuery', { callback_query_id: callbackId, text, show_alert: alert });
+  }
+
+  /** Replaces the text and buttons of a message the bot sent (the control panel). */
+  async editMessage(chatId: string, messageId: number, html: string, buttons?: Buttons): Promise<void> {
+    await this.api('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text: html,
+      parse_mode: 'HTML',
+      reply_markup: keyboard(buttons),
+      link_preview_options: { is_disabled: true },
+    });
+  }
+
+  private async api(method: string, body: Record<string, unknown>): Promise<void> {
+    if (!this.botToken) return;
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${this.botToken}/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) {
+        const b = (await res.json().catch(() => ({}))) as { description?: string };
+        // "message is not modified" = the panel already shows this: harmless.
+        if (!/not modified/.test(b.description ?? '')) logger.warn(`Telegram ${method} failed: HTTP ${res.status} ${b.description ?? ''}`);
+      }
+    } catch (err) {
+      logger.warn(`Telegram ${method} failed: ${(err as Error).message}`);
+    }
+  }
 
   private async telegram(html: string): Promise<void> {
     if (!this.telegramEnabled) return;
     for (const chatId of this.chatIds) await this.sendTo(chatId, html);
   }
 
-  private async sendTo(chatId: string, html: string): Promise<void> {
+  /** Sends to one chat only (replies to the admin), optionally with buttons. */
+  async sendTo(chatId: string, html: string, buttons?: Buttons): Promise<void> {
     if (!this.botToken || Date.now() < this.pausedUntil) return;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -246,6 +368,7 @@ export class Notifier {
             text: html,
             parse_mode: 'HTML',
             link_preview_options: { is_disabled: true },
+            reply_markup: keyboard(buttons),
           }),
           signal: AbortSignal.timeout(10_000),
         });
