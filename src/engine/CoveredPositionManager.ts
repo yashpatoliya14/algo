@@ -3,7 +3,13 @@ import fs from 'node:fs';
 import type { IBroker } from '../broker/IBroker.js';
 import type { Config } from '../config/index.js';
 import type { JsonStore } from '../store/state.js';
-import { coveringContracts, optionTypeFor, pickShortOption } from '../strategy/coveredBuilder.js';
+import {
+  coveringContracts,
+  optionTypeFor,
+  pickShortOption,
+  pickStrikeOption,
+  type PickResult,
+} from '../strategy/coveredBuilder.js';
 import { breakEvenStop, type PayoffLeg } from '../strategy/payoff.js';
 import type {
   CoveredDirection,
@@ -18,7 +24,7 @@ import type {
 import { logger } from '../utils/logger.js';
 import type { Notifier } from '../utils/notifier.js';
 import { fmtTime } from '../utils/time.js';
-import type { LegSpec, OrderExecutor } from './OrderExecutor.js';
+import { LegFillError, type Fill, type LegSpec, type OrderExecutor } from './OrderExecutor.js';
 import { closedReport, openedReport, tradeTotals, type PositionSnapshot } from './reports.js';
 
 const KILL_SWITCH_FILE = 'KILL_SWITCH';
@@ -86,7 +92,9 @@ export function stopHit(pos: CoveredPosition, price: number): boolean {
  * Supertrend covered-option position:  FLAT ⇄ LONG (long future + short call) / SHORT (short future + short put)
  *  - opposite flip      → close everything, open the other side
  *  - price hits the break-even of the payoff → close everything (STOP_LOSS), stay flat until the next flip
- *  - option near expiry → buy it back, sell the next expiry's option (roll), move the stop to the new break-even
+ *  - option near expiry → buy it back, sell the next expiry's option (roll; same strike with ST_ROLL_SAME_STRIKE),
+ *    move the stop to the new break-even
+ *  - LOTS changed in .env → resize the open future and option to the new size
  */
 export class CoveredPositionManager {
   state: SupertrendState;
@@ -213,6 +221,7 @@ export class CoveredPositionManager {
       realizedUsd: 0,
       premiumUsd: optFill.avgPrice * optSize * optProduct.contractValue,
       rolls: 0,
+      rollStrike: opt.strike,
       stopLevel: null,
       stopOrderId: null,
       exchangeStop: null,
@@ -272,6 +281,7 @@ export class CoveredPositionManager {
     const pos = this.state.position;
     if (!pos?.option) return;
     const old = pos.option;
+    pos.rollStrike ??= old.strike; // positions opened before ST_ROLL_SAME_STRIKE existed
     try {
       const fill = await this.executor.executeLeg({ ...old, side: 'BUY' });
       pos.realizedUsd += (old.entryPrice - fill.avgPrice) * old.size * old.contractValue;
@@ -292,15 +302,30 @@ export class CoveredPositionManager {
     );
   }
 
-  /** Sells the nearest-expiry option that covers the open future. Returns a note for the alert. */
+  /**
+   * Sells the nearest-expiry option that covers the open future (same number of lots as the future).
+   * With ST_ROLL_SAME_STRIKE it keeps the strike of the option it replaces, even if that strike is OTM
+   * or ITM by now; if that strike is not listed or not liquid it falls back to ATM ± ST_STRIKE_STEPS.
+   * Returns a note for the alert.
+   */
   private async sellNextOption(price: number): Promise<string> {
     const pos = this.state.position;
     if (!pos || pos.option) return 'nothing to sell';
     this.lastSellAttempt = Date.now();
     const signal = signalFor(pos.direction);
     const chain = await this.broker.getOptionChain(this.cfg.UNDERLYING);
-    const pick = pickShortOption(signal, chain, price, Date.now(), this.pickParams());
-    if (!pick.ok) return `roll skipped: ${pick.reason}`;
+    let pick: PickResult;
+    let fallback = '';
+    if (this.cfg.ST_ROLL_SAME_STRIKE && pos.rollStrike !== undefined) {
+      pick = pickStrikeOption(signal, chain, pos.rollStrike, Date.now(), this.pickParams());
+      if (!pick.ok) {
+        fallback = ` (same strike ${pos.rollStrike} skipped: ${pick.reason})`;
+        pick = pickShortOption(signal, chain, price, Date.now(), this.pickParams());
+      }
+    } else {
+      pick = pickShortOption(signal, chain, price, Date.now(), this.pickParams());
+    }
+    if (!pick.ok) return `roll skipped: ${pick.reason}${fallback}`;
     const o = pick.option;
     try {
       const product = await this.broker.getProduct(o.symbol);
@@ -319,9 +344,101 @@ export class CoveredPositionManager {
       };
       pos.premiumUsd += fill.avgPrice * size * product.contractValue;
       pos.rolls++;
-      return `sold ${o.symbol} @ ${fill.avgPrice}`;
+      pos.rollStrike = o.strike;
+      return `sold ${size}x ${o.symbol} @ ${fill.avgPrice}${fallback}`;
     } catch (err) {
       return `roll failed: ${(err as Error).message}`;
+    }
+  }
+
+  // ───────────── resize (LOTS changed in .env, run once at startup) ─────────────
+
+  /**
+   * Called once at startup: brings the open position to LOTS (as read from .env at this start):
+   * future = LOTS, option = the lots that cover it.
+   * Fewer lots: the extra option is bought back before the future is reduced; more lots: the future
+   * is added before more of the same option is sold — the short option is never bigger than the future.
+   * The future's entry becomes the average price; then the stop moves to the new break-even and the
+   * exchange stop takes the new size. Returns true when it traded (or tried to).
+   */
+  async syncLots(): Promise<boolean> {
+    const pos = this.state.position;
+    if (!pos || this.halted) return false;
+    const target = this.cfg.ST_CONTRACTS;
+    const f = pos.future;
+    const covering = (futLots: number) =>
+      pos.option ? coveringContracts(futLots, f.contractValue, pos.option.contractValue) : 0;
+    if (f.size === target && (!pos.option || pos.option.size === covering(target))) return false;
+
+    const fromLots = f.size;
+    const done: string[] = [];
+    await this.notify.info(`LOTS changed: resizing ${pos.direction} from ${fromLots} to ${target} lot(s)…`);
+    try {
+      // 1. Fewer lots: buy back the extra option first.
+      const o = pos.option;
+      if (o && o.size > covering(target)) {
+        const fill = await this.trade({ ...o, side: 'BUY', size: o.size - covering(target) }, (x) => {
+          pos.realizedUsd += (o.entryPrice - x.avgPrice) * x.size * o.contractValue;
+          o.size -= x.size;
+        });
+        done.push(`BUY ${fill.size}x ${o.symbol} @ ${fill.avgPrice}`);
+        if (o.size === 0) pos.option = null;
+      }
+      // 2. The future.
+      if (f.size < target) {
+        const fill = await this.trade({ ...f, size: target - f.size }, (x) => {
+          f.entryPrice = (f.entryPrice * f.size + x.avgPrice * x.size) / (f.size + x.size);
+          f.size += x.size;
+        });
+        done.push(`${f.side} ${fill.size}x ${f.symbol} @ ${fill.avgPrice} (avg entry now ${f.entryPrice.toFixed(1)})`);
+      } else if (f.size > target) {
+        const sign = f.side === 'BUY' ? 1 : -1;
+        const fill = await this.trade({ ...f, side: opposite(f.side), size: f.size - target, reduceOnly: true }, (x) => {
+          pos.realizedUsd += sign * (x.avgPrice - f.entryPrice) * x.size * f.contractValue;
+          f.size -= x.size;
+        });
+        done.push(`${opposite(f.side)} ${fill.size}x ${f.symbol} @ ${fill.avgPrice}`);
+      }
+      // 3. More lots: sell more of the same option, now that the future covers it.
+      const o2 = pos.option;
+      if (o2 && o2.size < covering(f.size)) {
+        const fill = await this.trade({ ...o2, side: 'SELL', size: covering(f.size) - o2.size }, (x) => {
+          o2.entryPrice = (o2.entryPrice * o2.size + x.avgPrice * x.size) / (o2.size + x.size);
+          o2.size += x.size;
+          pos.premiumUsd += x.avgPrice * x.size * o2.contractValue;
+        });
+        done.push(`SELL ${fill.size}x ${o2.symbol} @ ${fill.avgPrice}`);
+      }
+    } catch (err) {
+      await this.notify.error(
+        `Resize to ${target} lot(s) stopped: ${(err as Error).message}. Done: ${done.join('; ') || 'nothing'}. ` +
+          `Now ${f.size}x future, ${pos.option?.size ?? 0}x option; it is tried again at the next restart.`,
+      );
+    }
+    const price = await this.broker.getSpotPrice(this.cfg.ST_FUTURE_SYMBOL);
+    pos.stopLevel = stopFor(pos, price);
+    this.save();
+    await this.moveExchangeStop(pos, true);
+    if (done.length) {
+      await this.notify.info(
+        `Resized ${pos.direction}: ${fromLots} → ${f.size} lot(s) | ${done.join('; ')} | now ${f.size}x ${f.symbol} + ` +
+          `${pos.option ? `${pos.option.size}x ${pos.option.symbol}` : 'no option'} | SL at break-even ${pos.stopLevel?.toFixed(1) ?? 'none'}`,
+      );
+    }
+    return true;
+  }
+
+  /** Executes one leg and records it in the state, including a partial fill when the order fails. */
+  private async trade(leg: LegSpec, apply: (fill: Fill) => void): Promise<Fill> {
+    try {
+      const fill = await this.executor.executeLeg(leg);
+      apply(fill);
+      return fill;
+    } catch (err) {
+      if (err instanceof LegFillError && err.filled.size > 0) apply(err.filled);
+      throw err;
+    } finally {
+      this.save();
     }
   }
 
@@ -484,20 +601,23 @@ export class CoveredPositionManager {
     }
   }
 
-  /** After the break-even moves (roll): edit the stop price; if editing fails, replace the order. */
-  private async moveExchangeStop(pos: CoveredPosition): Promise<void> {
+  /**
+   * After the break-even moves (roll, resize): edit the stop price, and its size after a resize;
+   * if editing fails, replace the order.
+   */
+  private async moveExchangeStop(pos: CoveredPosition, resized = false): Promise<void> {
     if (!this.cfg.ST_EXCHANGE_STOP) return;
     if (!pos.stopOrderId) return this.placeExchangeStop(pos);
     const f = pos.future;
     const tick = (await this.broker.getProduct(f.symbol)).tickSize;
     const stopPrice = exchangeStopPrice(pos, this.cfg.ST_EXCHANGE_STOP_BUFFER_PCT, tick);
-    if (stopPrice === null || stopPrice === pos.exchangeStop) return;
+    if (stopPrice === null || (stopPrice === pos.exchangeStop && !resized)) return;
     try {
       await this.broker.editStopOrder(f.productId, pos.stopOrderId, f.size, stopPrice);
       const from = pos.exchangeStop;
       pos.exchangeStop = stopPrice;
       this.save();
-      await this.notify.info(`Exchange stop moved: ${from} → ${stopPrice} (order ${pos.stopOrderId})`);
+      await this.notify.info(`Exchange stop moved: ${f.size}x @ ${from} → ${stopPrice} (order ${pos.stopOrderId})`);
     } catch (err) {
       await this.notify.warn(`Editing the exchange stop failed (${(err as Error).message}); replacing it.`);
       const st = await this.cancelExchangeStop(pos);

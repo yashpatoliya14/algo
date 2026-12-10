@@ -69,6 +69,11 @@ async function main() {
     }
   }
 
+  // LOTS in .env changed since the position was opened → resize it, once, now (not while running).
+  if (check !== 'halted') {
+    await pm.syncLots().catch((err) => notify.error(`Resize to LOTS=${config.ST_CONTRACTS} failed: ${(err as Error).message}`));
+  }
+
   await notify.report(startReport(config, pm.position, check), `Supertrend bot started (${config.MODE}), startup check: ${check}`);
   scheduler = new SupertrendScheduler(broker, pm, config, notify);
   await scheduler.start();

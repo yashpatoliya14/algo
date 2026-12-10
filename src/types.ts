@@ -127,6 +127,8 @@ export interface CoveredPosition {
   /** Total option premium received, USD (for reporting). */
   premiumUsd: number;
   rolls: number;
+  /** Strike to sell again at each roll (ST_ROLL_SAME_STRIKE): the strike first sold. */
+  rollStrike?: number;
   /** Break-even of the expiry payoff on the losing side = stop level. Null = no break-even (exit). */
   stopLevel: number | null;
   /** Stop-market order on the exchange for the future (backstop when the bot is down). */

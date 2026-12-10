@@ -53,6 +53,7 @@ const schema = z
     ST_MIN_MINUTES_TO_EXPIRY: num,
     ST_ROLL_MINUTES: num,
     ST_ROLL: bool,
+    ST_ROLL_SAME_STRIKE: bool,
     ST_POLL_SEC: num,
     ST_STATE_FILE: z.string(),
     ST_EXCHANGE_STOP: bool,

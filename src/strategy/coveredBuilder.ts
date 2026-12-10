@@ -58,6 +58,27 @@ export function pickShortOption(
   return { ok: true, option };
 }
 
+/**
+ * Roll at a fixed strike: the option of the nearest expiry at exactly `strike` (it may be OTM or ITM
+ * by now), if it is listed and liquid.
+ */
+export function pickStrikeOption(
+  signal: Signal,
+  chain: OptionQuote[],
+  strike: number,
+  nowMs: number,
+  p: ShortOptionParams,
+): PickResult {
+  const expiry = nearestExpiry(chain, nowMs, p.minMinutesToExpiry);
+  if (!expiry) return { ok: false, reason: `no expiry with >= ${p.minMinutesToExpiry} min left` };
+  const type = optionTypeFor(signal);
+  const option = chain.find((q) => q.type === type && q.expiry.getTime() === expiry.getTime() && q.strike === strike);
+  if (!option) return { ok: false, reason: `no ${type} ${strike} listed for ${expiry.toISOString()}` };
+  const issue = liquidityIssue(option, p);
+  if (issue) return { ok: false, reason: `${option.symbol} not tradable: ${issue}` };
+  return { ok: true, option };
+}
+
 /** Option contracts that cover `futureContracts` (same amount of underlying on both legs). */
 export function coveringContracts(futureContracts: number, futureCv: number, optionCv: number): number {
   return Math.round((futureContracts * futureCv) / optionCv);

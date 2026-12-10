@@ -35,6 +35,8 @@ export const settings = {
   ST_MIN_MINUTES_TO_EXPIRY: 60, // "0DTE" = nearest expiry with at least this much time left
   ST_ROLL_MINUTES: 10, // buy the option back this long before expiry…
   ST_ROLL: true, // …and sell the next expiry's option (false = keep the future alone)
+  ST_ROLL_SAME_STRIKE: true, // roll into the SAME strike (may be OTM/ITM by then); not listed/liquid → ATM ± ST_STRIKE_STEPS
+  // LOTS changed in .env + restart → at startup the open position is resized (future + option) to the new LOTS.
   ST_POLL_SEC: 10, // how often the stop and roll are checked
   ST_STATE_FILE: 'data/supertrend-state.json',
 

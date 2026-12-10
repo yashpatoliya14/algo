@@ -87,18 +87,20 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
   let market: FakeMarket;
   let paper: PaperBroker;
   let pm: CoveredPositionManager;
+  let cfg: Config;
 
   beforeEach(() => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-'));
     market = new FakeMarket();
     paper = new PaperBroker(market, path.join(dir, 'book.json'), 10_000);
     // Only the fields the manager reads (vitest sets MODE=test, so the real config can't load here).
-    const cfg = {
+    cfg = {
       UNDERLYING: 'BTC',
       ST_FUTURE_SYMBOL: 'BTCUSD',
       ST_CONTRACTS: 2,
       ST_STRIKE_STEPS: 1,
       ST_ROLL: true,
+      ST_ROLL_SAME_STRIKE: true,
       ST_ROLL_MINUTES: 10,
       ST_MIN_MINUTES_TO_EXPIRY: 60,
       MAX_BID_ASK_PCT: 0.25,
@@ -208,6 +210,98 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
     // The exchange stop followed the new break-even (same order, edited).
     expect(pos.exchangeStop).toBe(Math.floor((pos.stopLevel! * 0.998) / 0.5) * 0.5);
     expect((await paper.getOrder(pos.stopOrderId!)).state).toBe('pending');
+  });
+
+  describe('roll at the same strike', () => {
+    /** Next day's chain is listed; the expiring option is quoted separately for the buy-back. */
+    function nextDay(first: { symbol: string; productId: number }) {
+      market.expiry = new Date(Date.now() + 44 * HOUR);
+      const realGetTicker = market.getTicker.bind(market);
+      market.getTicker = async (s: string) =>
+        s === first.symbol ? { symbol: s, productId: first.productId, bid: 1, ask: 3, mark: 2 } : realGetTicker(s);
+    }
+
+    it('keeps the strike even after the price moved (now OTM), same lots as the future', async () => {
+      await pm.onSignal('BUY', 0);
+      const first = pm.position!.option!;
+      expect(first.strike).toBe(50_200);
+      nextDay(first);
+      market.spot = 49_700; // ATM is now 49_600/49_800: 50_200 is OTM
+      expect(await pm.checkExits(Date.parse(first.expiry) - 5 * 60_000)).toBe('ROLL');
+      const o = pm.position!.option!;
+      expect(o.symbol).not.toBe(first.symbol);
+      expect(o).toMatchObject({ type: 'CALL', strike: 50_200, size: 2 });
+      expect(pm.position!.rollStrike).toBe(50_200);
+    });
+
+    it('falls back to ATM ± ST_STRIKE_STEPS when that strike is not listed', async () => {
+      await pm.onSignal('BUY', 0);
+      const first = pm.position!.option!;
+      nextDay(first);
+      const realChain = market.getOptionChain.bind(market);
+      market.getOptionChain = async () => (await realChain()).filter((q) => q.strike !== 50_200);
+      market.spot = 49_700;
+      expect(await pm.checkExits(Date.parse(first.expiry) - 5 * 60_000)).toBe('ROLL');
+      expect(pm.position!.option).toMatchObject({ strike: 49_800, size: 2 }); // ATM 49_600 → one step OTM
+    });
+
+    it('a position saved without rollStrike rolls into its current option strike', async () => {
+      await pm.onSignal('BUY', 0);
+      delete pm.position!.rollStrike;
+      const first = pm.position!.option!;
+      nextDay(first);
+      market.spot = 50_600;
+      await pm.checkExits(Date.parse(first.expiry) - 5 * 60_000);
+      expect(pm.position!.option!.strike).toBe(50_200); // ITM now, still the same strike
+    });
+  });
+
+  describe('LOTS changed in .env, then a restart', () => {
+    it('more lots: adds future first, then the same option; average entry, new break-even, exchange stop resized', async () => {
+      await pm.onSignal('BUY', 0);
+      const before = structuredClone(pm.position!);
+      market.spot = 50_100;
+      cfg.ST_CONTRACTS = 5; // LOTS edited in .env, then a restart
+      expect(await pm.syncLots()).toBe(true);
+      const pos = pm.position!;
+      expect(pos.future.size).toBe(5);
+      expect(pos.future.entryPrice).toBeCloseTo((50_000.5 * 2 + 50_100.5 * 3) / 5);
+      expect(pos.option).toMatchObject({ symbol: before.option!.symbol, size: 5 });
+      expect(pos.premiumUsd).toBeGreaterThan(before.premiumUsd);
+      expect(pos.stopOrderId).toBe(before.stopOrderId); // same order, edited
+      expect(pos.exchangeStop).toBe(Math.floor((pos.stopLevel! * 0.998) / 0.5) * 0.5);
+      const held = Object.fromEntries((await paper.getPositions()).map((p) => [p.symbol, p.size]));
+      expect(held).toEqual({ BTCUSD: 5, [pos.option!.symbol]: -5 });
+      expect(await pm.syncLots()).toBe(false); // already at LOTS: nothing to do
+    });
+
+    it('fewer lots: buys back option first, then reduces the future and books its P&L', async () => {
+      await pm.onSignal('BUY', 0);
+      cfg.ST_CONTRACTS = 1; // LOTS edited in .env, then a restart
+      market.spot = 50_300;
+      expect(await pm.syncLots()).toBe(true);
+      const pos = pm.position!;
+      expect(pos.future).toMatchObject({ size: 1, entryPrice: 50_000.5 });
+      expect(pos.option!.size).toBe(1);
+      const held = Object.fromEntries((await paper.getPositions()).map((p) => [p.symbol, p.size]));
+      expect(held).toEqual({ BTCUSD: 1, [pos.option!.symbol]: -1 });
+      // future sold @ 50_299.5 (+299 × 0.001) minus the option bought back above its sale price
+      expect(pos.realizedUsd).toBeLessThan(0.299);
+    });
+
+    it('the running monitor never resizes (only the startup check does)', async () => {
+      await pm.onSignal('BUY', 0);
+      cfg.ST_CONTRACTS = 5;
+      expect(await pm.checkExits()).toBeNull();
+      expect(pm.position!.future.size).toBe(2);
+    });
+
+    it('a new position opens with the current LOTS', async () => {
+      cfg.ST_CONTRACTS = 3; // LOTS edited in .env, then a restart
+      await pm.onSignal('SELL', 0);
+      expect(pm.position!.future.size).toBe(3);
+      expect(pm.position!.option!.size).toBe(3);
+    });
   });
 
   describe('exchange stop on the future', () => {
