@@ -22,6 +22,7 @@ async function shutdown(sig: string) {
   if (stopping) return;
   stopping = true;
   logger.warn(`${sig} received — bot stopping (open positions are kept${pm?.position ? '; the Delta stop stays on' : ''}).`);
+  notify.stopListening();
   if (scheduler) await Promise.race([scheduler.stop(), new Promise((r) => setTimeout(r, 25_000))]);
   pm?.save();
   process.exit(0);
@@ -79,7 +80,12 @@ async function main() {
   await scheduler.start();
 }
 
-const notify = new Notifier(config.TELEGRAM_BOT_TOKEN, config.TELEGRAM_CHAT_ID, '[Supertrend]');
+const notify = new Notifier(config.TELEGRAM_BOT_TOKEN, config.TELEGRAM_CHAT_ID, '[Supertrend]', {
+  subscribersFile: path.resolve(config.TG_SUBSCRIBERS_FILE),
+  openSubscribe: config.TG_OPEN_SUBSCRIBE,
+});
+// Read /start and /stop sent to the bot, so anyone who presses Start gets the updates (TG_OPEN_SUBSCRIBE).
+notify.listen();
 
 main().catch(async (err) => {
   logger.fatal(err instanceof Error ? err.message : err);

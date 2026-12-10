@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Notifier } from '../src/utils/notifier.js';
 
@@ -82,5 +85,86 @@ describe('Notifier', () => {
     vi.stubGlobal('fetch', fetch);
     await new Notifier('', '').error('x');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  describe('/start subscriptions', () => {
+    const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tg-')), 'subs.json');
+    const update = (id: number, chatId: number, text: string) => ({
+      update_id: id,
+      message: { chat: { id: chatId, type: 'private', first_name: 'P' + chatId }, text },
+    });
+    /** fetch mock: getUpdates returns `updates` once, sendMessage succeeds (or `sendStatus`). */
+    const telegram = (updates: object[], sendStatus = 200) =>
+      vi.fn(async (url: string) =>
+        url.endsWith('/getUpdates')
+          ? new Response(JSON.stringify({ ok: true, result: updates.splice(0) }))
+          : new Response(sendStatus === 200 ? '{}' : JSON.stringify({ description: 'Forbidden: bot was blocked' }), {
+              status: sendStatus,
+            }),
+      );
+    const sendsTo = (fetch: ReturnType<typeof vi.fn>) =>
+      fetch.mock.calls
+        .filter((c) => String(c[0]).endsWith('/sendMessage'))
+        .map((c) => JSON.parse(String((c as unknown as [string, RequestInit])[1].body)).chat_id);
+
+    it('a user who presses Start gets every later message, besides TELEGRAM_CHAT_ID', async () => {
+      const fetch = telegram([update(10, 555, '/start')]);
+      vi.stubGlobal('fetch', fetch);
+      const n = new Notifier('T', '42', '[Supertrend]', { subscribersFile: tmpFile(), openSubscribe: true });
+      expect(await n.pollOnce()).toBe(true);
+      expect(sendsTo(fetch)).toEqual(['555']); // welcome message
+      fetch.mockClear();
+      await n.report('<b>LONG Opened</b>', 'opened');
+      expect(sendsTo(fetch)).toEqual(['42', '555']);
+    });
+
+    it('subscribers survive a restart and the next poll starts after the last update', async () => {
+      const file = tmpFile();
+      const fetch = telegram([update(7, 555, '/start'), update(8, 666, '/start@MyBot')]);
+      vi.stubGlobal('fetch', fetch);
+      await new Notifier('T', '', '[S]', { subscribersFile: file, openSubscribe: true }).pollOnce();
+
+      const fetch2 = telegram([]);
+      vi.stubGlobal('fetch', fetch2);
+      const restarted = new Notifier('T', '', '[S]', { subscribersFile: file, openSubscribe: true });
+      expect(restarted.telegramEnabled).toBe(true);
+      await restarted.pollOnce();
+      const poll = JSON.parse(String((fetch2.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+      expect(poll.offset).toBe(9);
+      await restarted.report('x', 'x');
+      expect(sendsTo(fetch2)).toEqual(['555', '666']);
+    });
+
+    it('/stop and blocking the bot unsubscribe; TELEGRAM_CHAT_ID chats always stay', async () => {
+      const fetch = telegram([update(1, 555, '/start'), update(2, 666, '/start'), update(3, 555, '/stop'), update(4, 42, '/stop')]);
+      vi.stubGlobal('fetch', fetch);
+      const n = new Notifier('T', '42', '[S]', { subscribersFile: tmpFile(), openSubscribe: true });
+      await n.pollOnce();
+      expect(n.chatIds).toEqual(['42', '666']);
+
+      // 666 blocked the bot: Telegram answers 403 and the chat is dropped.
+      vi.stubGlobal('fetch', telegram([], 403));
+      await n.report('x', 'x');
+      expect(n.chatIds).toEqual(['42']);
+    });
+
+    it('with TG_OPEN_SUBSCRIBE off, only TELEGRAM_CHAT_ID receives and the bot does not listen', async () => {
+      const file = tmpFile();
+      fs.writeFileSync(file, JSON.stringify({ chats: { '555': 'private P' }, offset: 3 }));
+      const fetch = telegram([]);
+      vi.stubGlobal('fetch', fetch);
+      const n = new Notifier('T', '42', '[S]', { subscribersFile: file, openSubscribe: false });
+      n.listen();
+      await n.report('x', 'x');
+      expect(fetch.mock.calls.some((c) => String(c[0]).endsWith('/getUpdates'))).toBe(false);
+      expect(sendsTo(fetch)).toEqual(['42']);
+    });
+
+    it('a failed getUpdates is reported as false and loses no subscriber', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ description: 'Conflict' }), { status: 409 })));
+      const n = new Notifier('T', '42', '[S]', { subscribersFile: tmpFile(), openSubscribe: true });
+      expect(await n.pollOnce()).toBe(false);
+      expect(n.chatIds).toEqual(['42']);
+    });
   });
 });

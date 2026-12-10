@@ -48,6 +48,10 @@ export const settings = {
 
   // Telegram gets: bot started, position opened, position closed, a status report every N hours, and alerts.
   TG_STATUS_EVERY_HOURS: 2, // status report (Supertrend, position, stops, open P&L) every N hours; 0 = off
+  // true = anyone who opens the bot and presses Start gets all of these messages (/stop to leave), on top of
+  // TELEGRAM_CHAT_ID. false = only the chat IDs in TELEGRAM_CHAT_ID receive anything.
+  TG_OPEN_SUBSCRIBE: true,
+  TG_SUBSCRIBERS_FILE: 'data/telegram-subscribers.json', // chats that pressed Start (kept across restarts)
 
   // Backtest (npm run backtest)
   ST_BT_IV: 0.6, // constant IV for Black-Scholes option prices

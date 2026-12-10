@@ -60,6 +60,8 @@ const schema = z
     ST_EXCHANGE_STOP_BUFFER_PCT: num,
     ST_EXCHANGE_STOP_TRIGGER: z.enum(['mark_price', 'last_traded_price', 'spot_price']),
     TG_STATUS_EVERY_HOURS: int.min(0),
+    TG_OPEN_SUBSCRIBE: bool,
+    TG_SUBSCRIBERS_FILE: z.string(),
 
     ST_BT_IV: num,
     ST_BT_STRIKE_STEP: num,

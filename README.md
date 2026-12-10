@@ -147,6 +147,7 @@ set `MODE=live` in `.env`, run `npm run test:connection`, then `pm2 restart supe
   ⚠ Do not hold other manual BTCUSD or BTC option positions on this account. The bot would see them as a mismatch.
 - **Kill switch:** create an empty file named `KILL_SWITCH` in the project folder to block new entries. Exits keep working.
 - **Telegram:** formatted messages on start, open and close, a status report every 2 hours, and alerts when something needs you. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+  Anyone else who opens the bot and presses **Start** is subscribed automatically and gets the same messages; `/stop` unsubscribes (saved in `data/telegram-subscribers.json`). Set `TG_OPEN_SUBSCRIBE: false` in `src/config/settings.ts` to limit messages to `TELEGRAM_CHAT_ID`.
 
 ## Project layout
 

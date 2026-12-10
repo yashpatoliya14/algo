@@ -4,8 +4,11 @@
  * Checks the Telegram setup from .env and sends one test message:
  *   1. TELEGRAM_BOT_TOKEN is valid (getMe → bot name)
  *   2. Lists chats that messaged the bot (to find a new person's or group's chat ID)
- *   3. A test message reaches EVERY chat in TELEGRAM_CHAT_ID (comma-separated; explains 400 / 403 / 429)
+ *   3. A test message reaches EVERY chat in TELEGRAM_CHAT_ID (comma-separated) and every chat that pressed
+ *      Start (TG_SUBSCRIBERS_FILE, when TG_OPEN_SUBSCRIBE is on); explains 400 / 403 / 429
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from '../config/index.js';
 
 const API = `https://api.telegram.org/bot${config.TELEGRAM_BOT_TOKEN}`;
@@ -34,19 +37,41 @@ async function main() {
   console.log(`✔ Token OK — bot @${me.data.result.username}`);
 
   // Everyone who recently messaged the bot: this is how you find a new person's (or group's) chat ID.
+  // (The running bot reads these itself: then Telegram answers 409 here, and the subscribers file below has them.)
   const upd = await call('getUpdates');
   const seen = new Map<string, string>();
   for (const u of upd.data.result ?? []) {
     const c = u.message?.chat ?? u.channel_post?.chat ?? u.my_chat_member?.chat;
     if (c) seen.set(String(c.id), `${c.type} ${c.username ? '@' + c.username : (c.title ?? c.first_name ?? '')}`);
   }
-  const configured = config.TELEGRAM_CHAT_ID.split(',').map((c) => c.trim()).filter(Boolean);
+  const fromEnv = config.TELEGRAM_CHAT_ID.split(',').map((c) => c.trim()).filter(Boolean);
   if (seen.size) {
     console.log('Chats that recently messaged the bot:');
-    for (const [id, who] of seen) console.log(`  ${id.padEnd(16)} ${who}${configured.includes(id) ? '   ← in .env' : ''}`);
+    for (const [id, who] of seen) console.log(`  ${id.padEnd(16)} ${who}${fromEnv.includes(id) ? '   ← in .env' : ''}`);
   }
+
+  // Chats that pressed Start while the bot was running (saved by the bot).
+  let subscribers: Record<string, string> = {};
+  if (config.TG_OPEN_SUBSCRIBE) {
+    try {
+      subscribers = JSON.parse(fs.readFileSync(path.resolve(config.TG_SUBSCRIBERS_FILE), 'utf8')).chats ?? {};
+    } catch {
+      /* none yet */
+    }
+    const ids = Object.keys(subscribers);
+    console.log(ids.length ? 'Subscribed with Start (get every message):' : 'No one has subscribed with Start yet (the bot must be running).');
+    for (const id of ids) console.log(`  ${id.padEnd(16)} ${subscribers[id]}`);
+  } else {
+    console.log('TG_OPEN_SUBSCRIBE is off: only TELEGRAM_CHAT_ID receives messages.');
+  }
+
+  const configured = [...new Set([...fromEnv, ...Object.keys(subscribers)])];
   if (!configured.length) {
-    done(false, `TELEGRAM_CHAT_ID is empty. Send any message to @${me.data.result.username}, run this again, and copy your ID into .env.`);
+    done(
+      false,
+      `No chats yet. Start the bot (npm start) and press Start in @${me.data.result.username}, ` +
+        `or put your chat ID in TELEGRAM_CHAT_ID in .env.`,
+    );
   }
 
   let failed = 0;
