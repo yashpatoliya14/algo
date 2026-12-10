@@ -1,4 +1,4 @@
-import type { Side } from '../types.js';
+import type { CoveredPosition, Side } from '../types.js';
 
 /** One leg of a position, valued at expiry. `qty` is in units of the underlying (contracts × contract value). */
 export interface PayoffLeg {
@@ -78,4 +78,43 @@ export function breakEvenStop(
   }
   const above = bes.filter((b) => b >= price);
   return above.length ? above[0]! : null;
+}
+
+/**
+ * Highest P&L the position can reach at expiry (open legs + booked P&L), or null when it is unbounded
+ * (no short option, or the option covers less than the future). For a covered position it is reached at the strike:
+ *   LONG  (long future + short call): (strike − entry) + premium
+ *   SHORT (short future + short put): (entry − strike) + premium
+ */
+export function maxProfit(legs: PayoffLeg[], realizedUsd = 0): number | null {
+  const f = (s: number) => payoffAt(legs, s, realizedUsd);
+  const kinks = [...new Set(legs.filter((l) => l.kind !== 'FUTURE').map((l) => l.strike!))].filter((k) => k > 0);
+  const last = Math.max(0, ...kinks);
+  if (f(last + 1) - f(last) > 1e-12) return null; // still rising past the last strike
+  return Math.max(f(0), ...kinks.map(f));
+}
+
+/** Expiry payoff legs of an open position, quantities in units of the underlying. */
+export function positionLegs(pos: CoveredPosition): PayoffLeg[] {
+  const legs: PayoffLeg[] = [
+    {
+      kind: 'FUTURE',
+      side: pos.future.side,
+      price: pos.future.entryPrice,
+      qty: pos.future.size * pos.future.contractValue,
+    },
+  ];
+  const o = pos.option;
+  if (o) legs.push({ kind: o.type, side: o.side, price: o.entryPrice, strike: o.strike, qty: o.size * o.contractValue });
+  return legs;
+}
+
+/**
+ * Take-profit level in USD: `pct` of the position's max profit at expiry. Null when there is no target:
+ * take-profit off (pct 0), no option open (between rolls), or no positive max profit.
+ */
+export function takeProfitUsd(pos: CoveredPosition, pct: number): number | null {
+  if (pct <= 0 || !pos.option) return null;
+  const max = maxProfit(positionLegs(pos), pos.realizedUsd);
+  return max !== null && max > 0 ? pct * max : null;
 }

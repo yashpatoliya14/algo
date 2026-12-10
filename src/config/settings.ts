@@ -20,15 +20,23 @@ export const settings = {
   CANDLE_CLOSE_DELAY_SEC: 15, // wait after the candle boundary before reading the closed candle
   RECONCILE_ON_START: true, // compare the bot's state with the exchange at startup
 
-  // ═════════ Supertrend covered-option strategy ═════════
-  // Flip UP   → BUY future + SELL nearest-expiry call
-  // Flip DOWN → SELL future + SELL nearest-expiry put
-  // Stop = break-even of the combined payoff (moves when the option is rolled)
-  ST_TIMEFRAME: '1h', // 15m | 30m | 1h | 2h | 4h
+  // ═════════ Supertrend + EMA covered-option strategy ═════════
+  // Entry, checked on every closed ST_ENTRY_TIMEFRAME (15m) candle:
+  //   EMA 9 crosses ABOVE EMA 15 while the 1h Supertrend is UP   → BUY future + SELL nearest-expiry call
+  //   EMA 9 crosses BELOW EMA 15 while the 1h Supertrend is DOWN → SELL future + SELL nearest-expiry put
+  //   (a cross against the Supertrend, or a Supertrend flip alone, does nothing)
+  // Exit: stop at the break-even of the combined payoff (moves when the option is rolled),
+  //   take-profit at ST_TAKE_PROFIT_PCT of the max profit, or the opposite signal (reverses).
+  //   After a stop or take-profit the bot stays flat until the next signal.
+  ST_TIMEFRAME: '1h', // Supertrend timeframe: 15m | 30m | 1h | 2h | 4h
   ST_ATR_PERIOD: 10,
   ST_FACTOR: 3,
   ST_WARMUP_CANDLES: 200,
-  ST_ENTER_ON_START: true, // flat at startup → open in the CURRENT trend now (not if this trend was already traded)
+  ST_ENTRY_TIMEFRAME: '15m', // EMA crossover timeframe (the bot checks for entries at each of its candle closes)
+  ST_EMA_FAST: 9,
+  ST_EMA_SLOW: 15,
+  ST_ENTRY_WARMUP_CANDLES: 200, // entry-timeframe candles loaded for the EMAs
+  ST_TAKE_PROFIT_PCT: 0.5, // close when open P&L ≥ this share of the max profit at expiry (0.5 = 50%); 0 = off
   ST_FUTURE_SYMBOL: 'BTCUSD', // perpetual future traded and watched for the stop
   ST_CONTRACTS: 1, // lots of the future (1 lot = 0.001 BTC); the option lots match it. LOTS in .env overrides this.
   ST_STRIKE_STEPS: 0, // 0 = ATM, 1 = one strike OTM, …

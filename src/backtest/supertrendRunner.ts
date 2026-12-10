@@ -1,4 +1,7 @@
-/** npm run backtest — downloads 1H candles from Delta (public) and compares variants of the strategy. */
+/**
+ * npm run backtest — downloads 1h (Supertrend) and 15m (EMA cross) candles from Delta (public) and compares
+ * variants of the strategy.
+ */
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config/index.js';
@@ -16,19 +19,27 @@ export function realizedVol(candles: Candle[], tfMs: number): number {
   return Math.sqrt(variance * ((365 * 86_400_000) / tfMs));
 }
 
-async function main() {
-  const tfMs = timeframeMs(config.ST_TIMEFRAME);
+async function download(timeframe: string, warmup: number): Promise<Candle[]> {
+  const tfMs = timeframeMs(timeframe);
   const endSec = Math.floor(Date.now() / 1000);
-  const startSec = endSec - Math.floor((config.BT_DAYS * 86_400_000 + config.ST_WARMUP_CANDLES * tfMs) / 1000);
-  console.log(`Downloading ${config.ST_FUTURE_SYMBOL} ${config.ST_TIMEFRAME} candles for ${config.BT_DAYS} days…`);
-  const broker = createDeltaBroker(config);
-  const candles = (await broker.getCandles(config.ST_FUTURE_SYMBOL, config.ST_TIMEFRAME, startSec, endSec)).filter(
+  const startSec = endSec - Math.floor((config.BT_DAYS * 86_400_000 + warmup * tfMs) / 1000);
+  console.log(`Downloading ${config.ST_FUTURE_SYMBOL} ${timeframe} candles for ${config.BT_DAYS} days…`);
+  const candles = (await createDeltaBroker(config).getCandles(config.ST_FUTURE_SYMBOL, timeframe, startSec, endSec)).filter(
     (c) => c.time * 1000 + tfMs <= Date.now(),
   );
-  if (candles.length < config.ST_WARMUP_CANDLES) throw new Error(`Only ${candles.length} candles returned.`);
-  const rv = realizedVol(candles, tfMs);
+  if (candles.length < warmup) throw new Error(`Only ${candles.length} ${timeframe} candles returned.`);
+  return candles;
+}
+
+async function main() {
+  const trendTfMs = timeframeMs(config.ST_TIMEFRAME);
+  const entryTfMs = timeframeMs(config.ST_ENTRY_TIMEFRAME);
+  const trendCandles = await download(config.ST_TIMEFRAME, config.ST_WARMUP_CANDLES);
+  const candles = await download(config.ST_ENTRY_TIMEFRAME, config.ST_ENTRY_WARMUP_CANDLES);
+  const rv = realizedVol(candles, entryTfMs);
   console.log(
-    `Got ${candles.length} candles: ${fmtTime(candles[0]!.time * 1000)} → ${fmtTime(candles.at(-1)!.time * 1000)} | ` +
+    `Got ${trendCandles.length} ${config.ST_TIMEFRAME} + ${candles.length} ${config.ST_ENTRY_TIMEFRAME} candles: ` +
+      `${fmtTime(candles[0]!.time * 1000)} → ${fmtTime(candles.at(-1)!.time * 1000)} | ` +
       `price ${candles[0]!.close} → ${candles.at(-1)!.close} | realized vol ${(rv * 100).toFixed(0)}%\n`,
   );
 
@@ -36,7 +47,11 @@ async function main() {
   const base: StBacktestParams = {
     atrPeriod: config.ST_ATR_PERIOD,
     factor: config.ST_FACTOR,
-    tfMs,
+    trendTfMs,
+    entryTfMs,
+    emaFast: config.ST_EMA_FAST,
+    emaSlow: config.ST_EMA_SLOW,
+    takeProfitPct: config.ST_TAKE_PROFIT_PCT,
     useOption: true,
     useBreakEvenStop: true,
     roll: config.ST_ROLL,
@@ -63,18 +78,22 @@ async function main() {
     PF: Number.isFinite(r.stats.profitFactor) ? r.stats.profitFactor.toFixed(2) : '∞',
     'max DD pts': perBtc(r.stats.maxDrawdownUsd),
     'hold h': r.stats.avgHoldHours.toFixed(1),
+    signals: r.signals,
     exits: Object.entries(r.stats.byReason).map(([k, v]) => `${k} ${v}`).join(', '),
   });
 
-  const mine = runSupertrendBacktest(candles, base);
+  const run = (over: Partial<StBacktestParams>) => runSupertrendBacktest(candles, trendCandles, { ...base, ...over });
+  const tp = (v: number) => `${(v * 100).toFixed(0)}%`;
+  const mine = run({});
   const rows = [
-    row(`YOUR RULES (${base.strikeSteps} OTM, IV ${base.iv})`, mine),
-    row(`same, IV = realized ${rv.toFixed(2)}`, runSupertrendBacktest(candles, { ...base, iv: rv })),
-    ...[0, 1, 2, 3]
-      .filter((k) => k !== base.strikeSteps)
-      .map((k) => row(`strike ${k} OTM`, runSupertrendBacktest(candles, { ...base, strikeSteps: k }))),
-    row('no break-even SL (flip exit only)', runSupertrendBacktest(candles, { ...base, useBreakEvenStop: false })),
-    row('future only, flip exit (baseline)', runSupertrendBacktest(candles, { ...base, useOption: false, useBreakEvenStop: false })),
+    row(`YOUR RULES (${base.strikeSteps} OTM, TP ${tp(base.takeProfitPct)}, IV ${base.iv})`, mine),
+    row(`same, IV = realized ${rv.toFixed(2)}`, run({ iv: rv })),
+    ...[0, 1, 2, 3].filter((k) => k !== base.strikeSteps).map((k) => row(`strike ${k} OTM`, run({ strikeSteps: k }))),
+    ...[0, 0.3, 0.7]
+      .filter((v) => v !== base.takeProfitPct)
+      .map((v) => row(v === 0 ? 'no take-profit' : `take-profit ${tp(v)}`, run({ takeProfitPct: v }))),
+    row('no break-even SL', run({ useBreakEvenStop: false })),
+    row('future only, signal exit (baseline)', run({ useOption: false, useBreakEvenStop: false })),
   ];
   console.log(`P&L in points = USD per 1 BTC of position (× ${qty} BTC for your ${config.ST_CONTRACTS} contract(s)), after fees and bid/ask.`);
   console.table(rows);

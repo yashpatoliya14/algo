@@ -37,8 +37,11 @@ export interface ProductInfo {
   contractValue: number;
 }
 
-/** STOP_LOSS = break-even stop, EXCHANGE_STOP = the stop order on Delta fired, MANUAL = backtest end. */
-export type ExitReason = 'STOP_LOSS' | 'EXCHANGE_STOP' | 'REVERSAL' | 'MANUAL';
+/**
+ * STOP_LOSS = break-even stop, EXCHANGE_STOP = the stop order on Delta fired, TAKE_PROFIT = open P&L reached
+ * ST_TAKE_PROFIT_PCT of the max profit, REVERSAL = opposite signal, MANUAL = backtest end.
+ */
+export type ExitReason = 'STOP_LOSS' | 'EXCHANGE_STOP' | 'TAKE_PROFIT' | 'REVERSAL' | 'MANUAL';
 
 export interface OrderRequest {
   symbol: string;

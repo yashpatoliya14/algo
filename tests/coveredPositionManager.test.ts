@@ -109,6 +109,7 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
       ST_EXCHANGE_STOP: true,
       ST_EXCHANGE_STOP_BUFFER_PCT: 0.002,
       ST_EXCHANGE_STOP_TRIGGER: 'mark_price',
+      ST_TAKE_PROFIT_PCT: 0, // off here; the take-profit tests turn it on
     } as unknown as Config;
     const exec = new OrderExecutor(paper, { orderType: 'limit_ioc', slippagePct: 0.03, retries: 1 });
     const store = new JsonStore<SupertrendState>(path.join(dir, 'state.json'), EMPTY_SUPERTREND_STATE);
@@ -138,7 +139,7 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
     expect(pm.state.trades[0]!.reason).toBe('STOP_LOSS');
   });
 
-  it('opposite flip closes the LONG and opens a SHORT with a short put above-entry stop', async () => {
+  it('opposite signal closes the LONG and opens a SHORT with a short put above-entry stop', async () => {
     await pm.onSignal('BUY', 0);
     await pm.onSignal('SELL', 1);
     const pos = pm.position!;
@@ -159,30 +160,6 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
     expect(line).toContain('Position: LONG | BTCUSD BUY 50000.5 now 50000.0');
     expect(line).toContain(`stop ${pm.position!.stopLevel!.toFixed(1)}, Delta stop ${pm.position!.exchangeStop}`);
     expect(line).toMatch(/open P&L -?\$\d+\.\d{2}$/);
-  });
-
-  it('start-up entry opens in the current trend when flat', async () => {
-    expect(await pm.enterCurrentTrend('DOWN', Date.now() / 1000 - 3 * 3600)).toBe(true);
-    expect(pm.position!.direction).toBe('SHORT');
-    expect(pm.position!.option!.type).toBe('PUT');
-  });
-
-  it('start-up entry does nothing when a position is already open', async () => {
-    await pm.onSignal('BUY', 0);
-    const id = pm.position!.id;
-    expect(await pm.enterCurrentTrend('DOWN', 0)).toBe(false);
-    expect(pm.position!.id).toBe(id);
-  });
-
-  it('start-up entry skips a trend that was already traded and stopped out', async () => {
-    const trendStart = Date.now() / 1000 - 3600;
-    await pm.onSignal('BUY', trendStart);
-    market.spot = pm.position!.stopLevel! - 1;
-    expect(await pm.checkExits()).toBe('STOP_LOSS');
-    expect(await pm.enterCurrentTrend('UP', trendStart)).toBe(false);
-    expect(pm.position).toBeNull();
-    // a trend that began after that trade → enters again
-    expect(await pm.enterCurrentTrend('UP', Date.now() / 1000 + 1)).toBe(true);
   });
 
   it('same-direction signal does nothing', async () => {
@@ -210,6 +187,56 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
     // The exchange stop followed the new break-even (same order, edited).
     expect(pos.exchangeStop).toBe(Math.floor((pos.stopLevel! * 0.998) / 0.5) * 0.5);
     expect((await paper.getOrder(pos.stopOrderId!)).state).toBe('pending');
+  });
+
+  describe('take-profit at 50% of the max profit', () => {
+    beforeEach(() => {
+      cfg.ST_TAKE_PROFIT_PCT = 0.5;
+    });
+
+    it('closes both legs when the open P&L reaches 50% of the max profit, then waits for a new signal', async () => {
+      await pm.onSignal('BUY', 0);
+      const pos = pm.position!;
+      const max = (pos.option!.strike - pos.future.entryPrice + pos.option!.entryPrice) * 2 * CV;
+      market.premium = 500; // option lost a little value: not there yet
+      expect(await pm.checkExits()).toBeNull();
+      expect((await pm.snapshot())!.openPnl).toBeLessThan(max / 2);
+      market.premium = 100; // time decay: the 50_200 call is now worth ~5
+      expect((await pm.snapshot())!.openPnl).toBeGreaterThanOrEqual(max / 2);
+      expect(await pm.checkExits()).toBe('TAKE_PROFIT');
+      expect(pm.position).toBeNull();
+      expect(await paper.getPositions()).toEqual([]);
+      const t = pm.state.trades[0]!;
+      expect(t.reason).toBe('TAKE_PROFIT');
+      expect(t.pnlUsd).toBeGreaterThan(0);
+      expect(await pm.checkExits()).toBeNull(); // flat: nothing to do until the next signal
+      market.premium = 600; // new day's quotes
+      await pm.onSignal('BUY', 1); // a new signal opens a new trade
+      expect(pm.position!.id).not.toBe(t.id);
+    });
+
+    it('SHORT: price falling toward the put strike reaches the target', async () => {
+      await pm.onSignal('SELL', 0);
+      expect(pm.position!.option).toMatchObject({ type: 'PUT', strike: 49_800 });
+      market.spot = 49_850;
+      market.premium = 150;
+      expect(await pm.checkExits()).toBe('TAKE_PROFIT');
+      expect(pm.state.trades[0]!.reason).toBe('TAKE_PROFIT');
+    });
+
+    it('ST_TAKE_PROFIT_PCT = 0 turns it off', async () => {
+      cfg.ST_TAKE_PROFIT_PCT = 0;
+      await pm.onSignal('BUY', 0);
+      market.premium = 100;
+      expect(await pm.checkExits()).toBeNull();
+      expect(pm.position).not.toBeNull();
+    });
+
+    it('the break-even stop is still checked first', async () => {
+      await pm.onSignal('BUY', 0);
+      market.spot = pm.position!.stopLevel! - 1;
+      expect(await pm.checkExits()).toBe('STOP_LOSS');
+    });
   });
 
   describe('roll at the same strike', () => {

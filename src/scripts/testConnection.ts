@@ -15,7 +15,7 @@ import { config } from '../config/index.js';
 import { createDeltaBroker } from '../broker/factory.js';
 import { DeltaApiError } from '../broker/delta/DeltaClient.js';
 import { fetchClosedCandles } from '../data/candles.js';
-import { detectFlip } from '../strategy/supertrendSignal.js';
+import { detectEmaCross, detectFlip, entrySignal } from '../strategy/supertrendSignal.js';
 import { nearestExpiry, pickShortOption } from '../strategy/coveredBuilder.js';
 import { breakEvenStop } from '../strategy/payoff.js';
 import type { OptionQuote, Signal } from '../types.js';
@@ -90,7 +90,7 @@ async function main() {
   }
 
   // 3 ─────────────────────────────────────────────
-  section(3, `Candles + Supertrend (${config.ST_TIMEFRAME})`);
+  section(3, `Candles + Supertrend (${config.ST_TIMEFRAME}) + EMA ${config.ST_EMA_FAST}/${config.ST_EMA_SLOW} (${config.ST_ENTRY_TIMEFRAME})`);
   try {
     const { ST_ATR_PERIOD: period, ST_FACTOR: factor } = config;
     const candles = await fetchClosedCandles(broker, config.ST_FUTURE_SYMBOL, config.ST_TIMEFRAME, config.ST_WARMUP_CANDLES);
@@ -107,6 +107,25 @@ async function main() {
         if (f) recent.push(`${fmtTime(candles[i - 1]!.time * 1000)} ${f}`);
       }
       info(`recent flips: ${recent.slice(-4).join(' | ') || 'none in window'}`);
+
+      const { ST_EMA_FAST: fast, ST_EMA_SLOW: slow, ST_ENTRY_TIMEFRAME: etf } = config;
+      const entry = await fetchClosedCandles(broker, config.ST_FUTURE_SYMBOL, etf, config.ST_ENTRY_WARMUP_CANDLES);
+      if (entry.length < slow + 2) {
+        fail(`Only ${entry.length} closed ${etf} candles returned — not enough for EMA ${fast}/${slow}.`);
+      } else {
+        const e = detectEmaCross(entry, fast, slow);
+        ok(`${entry.length} closed ${etf} candles, last = ${fmtTime(entry.at(-1)!.time * 1000)}`);
+        info(
+          `EMA${fast} = ${e.fast.toFixed(1)}   EMA${slow} = ${e.slow.toFixed(1)}   cross on last candle = ${e.cross ?? 'none'}   ` +
+            `signal now = ${entrySignal(e.cross, x.trend) ?? 'none'}`,
+        );
+        const crosses: string[] = [];
+        for (let i = slow + 2; i <= entry.length; i++) {
+          const c = detectEmaCross(entry.slice(0, i), fast, slow).cross;
+          if (c) crosses.push(`${fmtTime(entry[i - 1]!.time * 1000)} ${c}`);
+        }
+        info(`recent EMA crosses: ${crosses.slice(-4).join(' | ') || 'none in window'}`);
+      }
     }
   } catch (err) {
     fail(`Candle fetch failed: ${(err as Error).message}`);

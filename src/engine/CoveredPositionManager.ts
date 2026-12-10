@@ -10,7 +10,7 @@ import {
   pickStrikeOption,
   type PickResult,
 } from '../strategy/coveredBuilder.js';
-import { breakEvenStop, type PayoffLeg } from '../strategy/payoff.js';
+import { breakEvenStop, positionLegs, takeProfitUsd } from '../strategy/payoff.js';
 import type {
   CoveredDirection,
   CoveredPosition,
@@ -62,20 +62,7 @@ export function exchangeStopPrice(pos: CoveredPosition, bufferPct: number, tick:
   return Math.ceil((pos.stopLevel * (1 + bufferPct)) / tick) * tick;
 }
 
-/** Expiry payoff legs of an open position, quantities in units of the underlying. */
-export function positionLegs(pos: CoveredPosition): PayoffLeg[] {
-  const legs: PayoffLeg[] = [
-    {
-      kind: 'FUTURE',
-      side: pos.future.side,
-      price: pos.future.entryPrice,
-      qty: pos.future.size * pos.future.contractValue,
-    },
-  ];
-  const o = pos.option;
-  if (o) legs.push({ kind: o.type, side: o.side, price: o.entryPrice, strike: o.strike, qty: o.size * o.contractValue });
-  return legs;
-}
+export { positionLegs };
 
 /** Stop = break-even of the whole position (open legs + booked P&L) on the losing side of `price`. */
 export function stopFor(pos: CoveredPosition, price: number): number | null {
@@ -89,9 +76,12 @@ export function stopHit(pos: CoveredPosition, price: number): boolean {
 }
 
 /**
- * Supertrend covered-option position:  FLAT ⇄ LONG (long future + short call) / SHORT (short future + short put)
- *  - opposite flip      → close everything, open the other side
- *  - price hits the break-even of the payoff → close everything (STOP_LOSS), stay flat until the next flip
+ * Covered-option position:  FLAT ⇄ LONG (long future + short call) / SHORT (short future + short put)
+ *  - signal = 15m EMA crossover in the direction of the 1h Supertrend (see SupertrendScheduler)
+ *  - opposite signal    → close everything, open the other side
+ *  - price hits the break-even of the payoff → close everything (STOP_LOSS), stay flat until the next signal
+ *  - open P&L reaches ST_TAKE_PROFIT_PCT of the max profit at expiry → close everything (TAKE_PROFIT),
+ *    stay flat until the next signal
  *  - option near expiry → buy it back, sell the next expiry's option (roll; same strike with ST_ROLL_SAME_STRIKE),
  *    move the stop to the new break-even
  *  - LOTS changed in .env → resize the open future and option to the new size
@@ -122,7 +112,7 @@ export class CoveredPositionManager {
 
   // ───────────── signals ─────────────
 
-  async onSignal(signal: Signal, candleTime: number): Promise<void> {
+  async onSignal(signal: Signal, candleTime: number, why = `Signal ${signal}`): Promise<void> {
     this.state.lastSignal = signal;
     if (this.halted) {
       await this.notify.warn(`Signal ${signal} ignored: bot is HALTED (position mismatch). Fix and restart.`);
@@ -134,29 +124,7 @@ export class CoveredPositionManager {
       return;
     }
     if (pos && !(await this.closePosition('REVERSAL'))) return;
-    await this.open(signal, candleTime, `Supertrend flip ${signal === 'BUY' ? 'UP' : 'DOWN'}`);
-  }
-
-  /**
-   * At startup, when flat: open in the CURRENT Supertrend direction instead of waiting for the next flip.
-   * Skipped when a trade was already opened in this trend (e.g. it was stopped at break-even): after a stop
-   * the bot stays flat until the next flip, also across restarts.
-   */
-  async enterCurrentTrend(trend: 'UP' | 'DOWN', sinceSec: number): Promise<boolean> {
-    if (this.halted || this.state.position) return false;
-    const signal: Signal = trend === 'UP' ? 'BUY' : 'SELL';
-    const since = fmtTime(sinceSec * 1000);
-    const traded = this.state.trades.find((t) => Date.parse(t.openedAt) >= sinceSec * 1000);
-    if (traded) {
-      await this.notify.info(
-        `Supertrend ${trend} since ${since}, but a ${traded.direction} trade in this trend already closed ` +
-          `(${traded.reason}) — waiting for the next flip.`,
-      );
-      return false;
-    }
-    await this.notify.info(`Start-up entry: Supertrend is ${trend} since ${since} → opening ${directionFor(signal)} now.`);
-    this.state.lastSignal = signal;
-    return this.open(signal, sinceSec, `Trend ${trend} at start-up`);
+    await this.open(signal, candleTime, why);
   }
 
   async open(signal: Signal, candleTime: number, why = `Supertrend ${signal}`): Promise<boolean> {
@@ -245,7 +213,7 @@ export class CoveredPositionManager {
 
   // ───────────── monitoring ─────────────
 
-  /** Called every ST_POLL_SEC: stop at break-even first, then the option roll before expiry. */
+  /** Called every ST_POLL_SEC: stop at break-even first, then the take-profit, then the option roll before expiry. */
   async checkExits(nowMs = Date.now()): Promise<ExitReason | 'ROLL' | null> {
     const pos = this.state.position;
     if (!pos || this.halted) return null;
@@ -259,6 +227,17 @@ export class CoveredPositionManager {
     logger.debug(`${pos.direction} price ${price} | stop ${pos.stopLevel?.toFixed(1) ?? 'none'}`);
     if (stopHit(pos, price)) {
       return (await this.closePosition('STOP_LOSS')) ? 'STOP_LOSS' : null;
+    }
+    const target = takeProfitUsd(pos, this.cfg.ST_TAKE_PROFIT_PCT);
+    if (target !== null) {
+      const snap = await this.snapshot();
+      if (snap && snap.openPnl >= target) {
+        await this.notify.info(
+          `Take-profit: open P&L ${usd(snap.openPnl)} reached ${(this.cfg.ST_TAKE_PROFIT_PCT * 100).toFixed(0)}% ` +
+            `of the max profit (target ${usd(target)}).`,
+        );
+        return (await this.closePosition('TAKE_PROFIT')) ? 'TAKE_PROFIT' : null;
+      }
     }
     if (pos.option && nowMs >= Date.parse(pos.option.expiry) - this.cfg.ST_ROLL_MINUTES * 60_000) {
       await this.rollOption(price);

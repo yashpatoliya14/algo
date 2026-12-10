@@ -2,18 +2,24 @@
 
 The bot in this repo. Run it with `npm start`; backtest it with `npm run backtest`.
 
+> **Update (Dec 2026):** entries now need a **15m EMA 9/15 crossover in the direction of the 1h Supertrend**
+> (a Supertrend flip alone no longer trades), and a **take-profit at 50% of the max profit** was added.
+> The start-up entry (`ST_ENTER_ON_START`) was removed. The backtest results in §4 are for the old
+> flip-only rules: run `npm run backtest` again for the new ones.
+
 ## 1. Rules
 
 | Item | Rule |
 |---|---|
-| Signal | Supertrend(10, 3) on **closed 1H candles** of `BTCUSD` (same formula as TradingView's built-in `ta.supertrend`) |
-| **Bullish flip** (trend turns UP) | **BUY** the BTCUSD future + **SELL a call** on the nearest expiry ("0DTE") |
-| **Bearish flip** (trend turns DOWN) | **SELL** the BTCUSD future + **SELL a put** on the nearest expiry |
+| Trend | Supertrend(10, 3) on **closed 1H candles** of `BTCUSD` (same formula as TradingView's built-in `ta.supertrend`) |
+| Trigger | EMA 9 / EMA 15 crossover on **closed 15m candles** of `BTCUSD` (TradingView `ta.ema`) |
+| **Bullish signal** (EMA 9 crosses above EMA 15, Supertrend UP) | **BUY** the BTCUSD future + **SELL a call** on the nearest expiry ("0DTE") |
+| **Bearish signal** (EMA 9 crosses below EMA 15, Supertrend DOWN) | **SELL** the BTCUSD future + **SELL a put** on the nearest expiry |
+| Take-profit | Open P&L ≥ **50% of the max profit** at expiry (`ST_TAKE_PROFIT_PCT`): close everything, wait for the next signal |
 | Stop-loss | **Always at the break-even of the combined payoff** (see §2). Checked every 10 s on the BTC index price. |
 | Exchange stop | A reduce-only **stop-market order on Delta** for the future, 0.2% beyond the break-even. It closes the future even if the bot or VPS is down (see §2.1). |
-| Opposite flip | Close everything (option first, then the future), then open the other side |
-| After a stop | Stay flat until the next flip (also across restarts) |
-| Bot starts while flat | Open now in the current Supertrend direction, unless a trade was already opened in this trend (`ST_ENTER_ON_START`, default on) |
+| Opposite signal | Close everything (option first, then the future), then open the other side |
+| After a stop or take-profit | Stay flat until the next signal |
 | Option expiry | 10 min before expiry: buy the option back, sell the next expiry's option, and move the stop to the new break-even |
 
 ### Defaults I chose (change them in `src/config/settings.ts`)

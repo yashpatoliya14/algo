@@ -1,15 +1,18 @@
-# 1H Supertrend → Future + Short 0DTE Option Bot (Delta Exchange)
+# Supertrend + EMA Cross → Future + Short 0DTE Option Bot (Delta Exchange)
 
-On every closed **1H candle** the bot checks the Supertrend (10, 3) of the BTCUSD perpetual:
+On every closed **15m candle** the bot checks the **EMA 9 / EMA 15** crossover of the BTCUSD perpetual, and takes it only in the direction of the **1h Supertrend (10, 3)**:
 
 | Signal | Action |
 |---|---|
-| Supertrend flips **UP** (BUY) | **Buy the future** and **sell the ATM call** of the nearest daily expiry |
-| Supertrend flips **DOWN** (SELL) | **Sell the future** and **sell the ATM put** of the nearest daily expiry |
-| Bot starts while flat | Opens right away in the **current** Supertrend direction (`ST_ENTER_ON_START`), unless a trade in this trend was already stopped out |
-| Opposite flip while a position is open | Close the open position, then open the new one |
-| Price reaches the **break-even** of the combined payoff | Close everything and stay flat until the next flip |
+| EMA 9 crosses **above** EMA 15 (15m) while the 1h Supertrend is **UP** (BUY) | **Buy the future** and **sell the ATM call** of the nearest daily expiry |
+| EMA 9 crosses **below** EMA 15 (15m) while the 1h Supertrend is **DOWN** (SELL) | **Sell the future** and **sell the ATM put** of the nearest daily expiry |
+| EMA cross against the Supertrend, or a Supertrend flip alone | Nothing |
+| Opposite signal while a position is open | Close the open position, then open the new one |
+| Open P&L reaches **50% of the max profit** at expiry (`ST_TAKE_PROFIT_PCT`) | Close everything and stay flat until the next signal |
+| Price reaches the **break-even** of the combined payoff | Close everything and stay flat until the next signal |
 | 10 min before the option expires | Buy it back, sell the next expiry's option, move the stop to the new break-even |
+
+Max profit = the best P&L of future + short option at expiry: `(strike − entry) + premium` for LONG, `(entry − strike) + premium` for SHORT (≈ the premium for an ATM option), plus any P&L already booked by rolls.
 
 A stop-market order also rests **on Delta** a little beyond the break-even, so the future is protected even when the bot or VPS is down.
 Telegram gets a start message, every open and close, a status report every 2 hours, and alerts. See [PLAN-SUPERTREND.md](PLAN-SUPERTREND.md) for the full design, payoff maths and backtest results.
@@ -26,7 +29,7 @@ cp .env.example .env      # then add API keys, Telegram token/chat ID, MODE
 | Where | What |
 |---|---|
 | `.env` (git-ignored) | Secrets, run mode and size: `MODE`, `DELTA_ENV`, `DELTA_API_KEY`, `DELTA_API_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `LOTS` (1 lot = 0.001 BTC) |
-| [src/config/settings.ts](src/config/settings.ts) (in git) | Every strategy setting, with a comment on each: Supertrend, strikes, size, stops, rolls, Telegram status interval (`TG_STATUS_EVERY_HOURS`), backtest |
+| [src/config/settings.ts](src/config/settings.ts) (in git) | Every strategy setting, with a comment on each: Supertrend, EMA cross (`ST_EMA_FAST`, `ST_EMA_SLOW`, `ST_ENTRY_TIMEFRAME`), take-profit (`ST_TAKE_PROFIT_PCT`), strikes, size, stops, rolls, Telegram status interval (`TG_STATUS_EVERY_HOURS`), backtest |
 
 Both are checked together at startup (zod); a bad value stops the bot with a clear message.
 To change a setting for one run only, set an environment variable with the same name, e.g. `ST_CONTRACTS=2 npm start`.
@@ -36,7 +39,7 @@ On the VPS, change settings by committing `settings.ts` and deploying: `deploy.s
 
 | Command | What it does | Places orders? |
 |---|---|---|
-| `npm test` | Unit tests (strategy, payoff, stops, rolls, start-up entry, Telegram) | No |
+| `npm test` | Unit tests (strategy, EMA/Supertrend signal, payoff, stops, take-profit, rolls, Telegram) | No |
 | `npm run typecheck` | TypeScript check | No |
 | `npm run test:connection` | **Health check:** config, Delta API, clock, candles + Supertrend, option chain + dry-run trades, API keys | No |
 | `npm run test:telegram` | Checks the bot token, finds your chat ID if missing, sends one test message | No |
@@ -54,7 +57,7 @@ ST_STATE_FILE=data/trial-state.json npm start      # Ctrl+C to stop; delete data
 
 1. **Config**: settings and `.env` are valid, which URL, mode and keys are in use.
 2. **Public API**: Delta is reachable, the latency, and **clock skew**. Signed requests fail if your PC clock is more than about 5s off.
-3. **Candles + Supertrend**: the last closed 1H candle, the Supertrend line, the trend, and recent flips.
+3. **Candles + signal**: the last closed 1h candle, the Supertrend line, trend and recent flips; the 15m EMA 9/15, recent crosses, and whether there is a signal now.
 4. **Option chain**: the nearest expiry and a **dry run** of both trades: the option it would sell, the break-even stop and the Delta stop.
 5. **Auth** (only when API keys are set): wallet balances and open positions. If something fails it shows a hint, such as IP not whitelisted, wrong environment or clock skew.
 6. **Storage**: the `data/` folder is writable.
@@ -157,10 +160,10 @@ src/
   config/          settings.ts (tuning) + .env (secrets) → validated config (zod)
   broker/          IBroker interface, DeltaBroker (live), PaperBroker (simulated fills), factory
   data/            closed-candle fetcher
-  indicators/      ATR + Supertrend
-  strategy/        supertrendSignal (flip), coveredBuilder (0DTE option pick), payoff (expiry payoff + break-even)
+  indicators/      ATR + Supertrend, EMA
+  strategy/        supertrendSignal (flip, EMA cross, entry rule), coveredBuilder (0DTE option pick), payoff (expiry payoff, break-even, max profit / take-profit)
   engine/          OrderExecutor (leg ordering), CoveredPositionManager (positions, stops, rolls),
-                   SupertrendScheduler (hourly candle job + 10 s monitor)
+                   SupertrendScheduler (15m candle job + 10 s monitor)
   store/           JSON state persistence
   backtest/        Black-Scholes, Supertrend backtest engine and runner
   scripts/         testConnection, testStopOrder

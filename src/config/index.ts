@@ -2,6 +2,7 @@
 // An environment variable with a setting's name overrides it for that run.
 import 'dotenv/config';
 import { z } from 'zod';
+import { timeframeMs } from '../utils/time.js';
 import { settings } from './settings';
 
 // Accepts true/false from settings.ts and "true"/"false" from an env override.
@@ -46,7 +47,11 @@ const schema = z
     ST_ATR_PERIOD: int,
     ST_FACTOR: num,
     ST_WARMUP_CANDLES: int,
-    ST_ENTER_ON_START: bool,
+    ST_ENTRY_TIMEFRAME: z.enum(['5m', '15m', '30m', '1h']),
+    ST_EMA_FAST: int.min(1),
+    ST_EMA_SLOW: int.min(2),
+    ST_ENTRY_WARMUP_CANDLES: int,
+    ST_TAKE_PROFIT_PCT: num.min(0).max(1),
     ST_FUTURE_SYMBOL: z.string(),
     ST_CONTRACTS: int,
     ST_STRIKE_STEPS: int,
@@ -71,6 +76,13 @@ const schema = z
   })
   .refine((c) => c.ST_WARMUP_CANDLES >= c.ST_ATR_PERIOD * 10, {
     message: 'ST_WARMUP_CANDLES should be at least 10x ST_ATR_PERIOD (ATR smoothing needs history)',
+  })
+  .refine((c) => c.ST_EMA_FAST < c.ST_EMA_SLOW, { message: 'ST_EMA_FAST must be smaller than ST_EMA_SLOW' })
+  .refine((c) => c.ST_ENTRY_WARMUP_CANDLES >= c.ST_EMA_SLOW * 5, {
+    message: 'ST_ENTRY_WARMUP_CANDLES should be at least 5x ST_EMA_SLOW (EMA needs history)',
+  })
+  .refine((c) => timeframeMs(c.ST_ENTRY_TIMEFRAME) <= timeframeMs(c.ST_TIMEFRAME), {
+    message: 'ST_ENTRY_TIMEFRAME must not be longer than ST_TIMEFRAME (the Supertrend timeframe)',
   })
   .refine((c) => c.ST_CONTRACTS >= 1, { message: 'LOTS (ST_CONTRACTS) must be a whole number >= 1' })
   .refine((c) => c.ST_STRIKE_STEPS >= 0 && c.ST_FACTOR > 0,{ message: 'ST_STRIKE_STEPS >= 0 and ST_FACTOR > 0' })

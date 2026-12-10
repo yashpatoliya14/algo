@@ -14,7 +14,10 @@ const cfg = {
   ST_STRIKE_STEPS: 0,
   ST_EXCHANGE_STOP: true,
   ST_EXCHANGE_STOP_BUFFER_PCT: 0.002,
-  ST_ENTER_ON_START: true,
+  ST_ENTRY_TIMEFRAME: '15m',
+  ST_EMA_FAST: 9,
+  ST_EMA_SLOW: 15,
+  ST_TAKE_PROFIT_PCT: 0.5,
   TG_STATUS_EVERY_HOURS: 2,
 } as unknown as Config;
 
@@ -78,17 +81,22 @@ describe('Telegram reports', () => {
     expect(m).toContain('BTCUSD · 1 lot');
     expect(m).toContain('every 2h');
     expect(m).toContain('✅ Account check');
-    expect(m).toContain('checking the current trend');
+    expect(m).toContain('EMA 9/15 cross 15m');
+    expect(m).toContain('Supertrend(10,3) 1h same way');
+    expect(m).toContain('50% of max profit');
+    expect(m).toContain('waiting for the next signal (EMA cross + Supertrend)');
   });
 
   it('opened: legs, premium, both stops, expiry in IST', () => {
-    const m = openedReport(cfg, pos, 'Supertrend flip UP');
+    const m = openedReport(cfg, pos, 'EMA 9/15 cross UP (15m) + Supertrend UP (1h)');
     expect(m).toContain('🟢 <b>LONG Opened</b> · BTCUSD');
     expect(m).toContain('BUY 1 lot @ 50,790.0');
     expect(m).toContain('SELL 1 lot C-BTC-50800-101226');
     expect(m).toContain('exp 10 Dec, 17:30 IST');
     expect(m).toContain('50,003.0 (break-even)');
     expect(m).toContain('49,902.5');
+    // max profit = (50_800 − 50_790 + 787) × 0.001 = $0.797 → 50% = $0.40
+    expect(m).toContain('+$0.40 (50% of max profit)');
   });
 
   it('closed: result, reason, totals and what is next', () => {
@@ -99,14 +107,15 @@ describe('Telegram reports', () => {
     expect(m).toContain('50,790.0 → 50,003.0');
     expect(m).toContain('3h 20m');
     expect(m).toContain('2 · 1 won · +$1.15');
-    expect(m).toContain('waiting for the next Supertrend flip');
+    expect(m).toContain('waiting for the next signal');
+    expect(closedReport(cfg, trade(0.4, 'TAKE_PROFIT'), tradeTotals([]))).toContain('Target hit');
     expect(closedReport(cfg, trade(2, 'REVERSAL'), tradeTotals([]))).toContain('Reversing');
   });
 
   it('status: market, position with open P&L, or flat', () => {
     const open = statusReport(
       cfg,
-      { price: 50800, line: 48768.8, trend: 'UP' },
+      { price: 50800, line: 48768.8, trend: 'UP', emaFast: 50750, emaSlow: 50700 },
       { pos, futMark: 50812.5, optMid: 655, openPnl: 0.15 },
       tradeTotals([]),
       false,
@@ -115,8 +124,10 @@ describe('Telegram reports', () => {
     expect(open).toContain('48,768.8 ▲ UP');
     expect(open).toContain('787.0 → 655.0');
     expect(open).toContain('Open P&amp;L  +$0.15');
+    expect(open).toContain('50,750.0 / 50,700.0');
+    expect(open).toContain('+$0.40 (50% of max profit)');
     const flat = statusReport(cfg, { price: 50800, line: 51000, trend: 'DOWN' }, null, tradeTotals([]), false);
-    expect(flat).toContain('Flat — waiting for the next flip');
+    expect(flat).toContain('Flat — waiting for the next signal');
     expect(flat).toContain('▼ DOWN');
   });
 });
