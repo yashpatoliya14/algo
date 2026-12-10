@@ -12,7 +12,7 @@ import {
 } from '../src/engine/CoveredPositionManager.js';
 import { OrderExecutor } from '../src/engine/OrderExecutor.js';
 import type { SupertrendScheduler } from '../src/engine/SupertrendScheduler.js';
-import { setEnvValue, TelegramControl } from '../src/engine/telegramControl.js';
+import { AssetControl, setEnvValue, TelegramControl } from '../src/engine/telegramControl.js';
 import { JsonStore } from '../src/store/state.js';
 import type { OptionQuote, Quote } from '../src/types.js';
 import { Notifier } from '../src/utils/notifier.js';
@@ -115,6 +115,9 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
       TG_MAX_LOTS: 20,
       BT_CONTRACT_VALUE: CV,
       MODE: 'paper',
+      ASSET: 'BTC',
+      badge: 'BTC',
+      lotsEnvKey: 'LOTS_BTC',
     } as unknown as Config;
     const exec = new OrderExecutor(paper, { orderType: 'limit_ioc', slippagePct: 0.03, retries: 1 });
     const store = new JsonStore<SupertrendState>(path.join(dir, 'state.json'), EMPTY_SUPERTREND_STATE);
@@ -433,7 +436,7 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
       exclusive: <T>(fn: () => Promise<T>) => fn(),
       currentTrend: async () => ({ trend, since: Math.floor(Date.now() / 1000) - 3600 }),
     } as unknown as SupertrendScheduler;
-    const control = () => new TelegramControl(new Notifier('', ''), pm, cfg, () => scheduler, envFile);
+    const control = () => new AssetControl({ cfg, notify: new Notifier('', ''), pm, scheduler: () => scheduler }, envFile);
 
     it('Stop closes the open position, removes the Delta stop and blocks new trades, even on a flip', async () => {
       await pm.onSignal('BUY', 0);
@@ -467,11 +470,11 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
       expect(again.paused).toBe(true);
     });
 
-    it('Lots: saved to LOTS in .env and the open position resized now', async () => {
-      fs.writeFileSync(envFile, '# lots\nLOTS=2\nTELEGRAM_CHAT_ID=1\n');
+    it('Lots: saved to LOTS_BTC in .env and the open position resized now', async () => {
+      fs.writeFileSync(envFile, '# lots\nLOTS_BTC=2\nTELEGRAM_CHAT_ID=1\n');
       await pm.onSignal('BUY', 0);
       await control().applyLots(3);
-      expect(fs.readFileSync(envFile, 'utf8')).toBe('# lots\nLOTS=3\nTELEGRAM_CHAT_ID=1\n');
+      expect(fs.readFileSync(envFile, 'utf8')).toBe('# lots\nLOTS_BTC=3\nTELEGRAM_CHAT_ID=1\n');
       expect(pm.position!.future.size).toBe(3);
       expect(pm.position!.option!.size).toBe(3);
       expect(await control().applyLots(21)).toContain('1 to 20');

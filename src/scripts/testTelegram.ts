@@ -9,7 +9,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { config } from '../config/index.js';
+import { baseConfig as config } from '../config/index.js';
 
 const API = `https://api.telegram.org/bot${config.TELEGRAM_BOT_TOKEN}`;
 

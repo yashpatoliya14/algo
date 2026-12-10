@@ -216,11 +216,13 @@ describe('owner-only controls', () => {
     expect(calls(fetch, 'answerCallbackQuery')[0]).toMatchObject({ callback_query_id: 'cb2', show_alert: true });
   });
 
-  it('in a group, only the owner\'s own presses count (checked by user, not chat)', async () => {
+  it('only in the owner\'s private chat: in a group even the owner is refused', async () => {
     const group = -100;
     const fetch = telegram([
-      { update_id: 1, callback_query: { id: 'a', from: { id: stranger }, data: 'stop:yes', message: { chat: { id: group, type: 'group' }, message_id: 1 } } },
-      { update_id: 2, callback_query: { id: 'b', from: { id: owner }, data: 'stop:yes', message: { chat: { id: group, type: 'group' }, message_id: 1 } } },
+      { update_id: 1, callback_query: { id: 'a', from: { id: stranger }, data: 'all:stop:yes', message: { chat: { id: group, type: 'group' }, message_id: 1 } } },
+      { update_id: 2, callback_query: { id: 'b', from: { id: owner }, data: 'all:stop:yes', message: { chat: { id: group, type: 'group' }, message_id: 1 } } },
+      { update_id: 3, message: { chat: { id: group, type: 'group', title: 'G' }, from: { id: owner }, text: '/panel' } },
+      { update_id: 4, callback_query: { id: 'c', from: { id: owner }, data: 'all:stop:yes', message: { chat: { id: owner, type: 'private' }, message_id: 2 } } },
     ]);
     vi.stubGlobal('fetch', fetch);
     const n = new Notifier('T', String(group), '[S]', { adminIds: [String(owner)] });
@@ -228,7 +230,12 @@ describe('owner-only controls', () => {
     n.onControl(handler);
     await n.pollOnce();
     expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler.mock.calls[0]).toEqual([expect.objectContaining({ fromId: '111', chatId: '-100' })]);
+    expect(handler.mock.calls[0]).toEqual([expect.objectContaining({ fromId: '111', chatId: '111', data: 'all:stop:yes' })]);
+    expect(calls(fetch, 'answerCallbackQuery').map((b) => b.text)).toEqual([
+      expect.stringContaining('Only the owner'),
+      expect.stringContaining('private chat'),
+    ]);
+    expect(calls(fetch, 'sendMessage').map((b) => b.text)).toEqual([expect.stringContaining('private chat')]);
   });
 
   it('the owner\'s /start subscribes and opens the control panel', async () => {

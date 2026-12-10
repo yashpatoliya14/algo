@@ -11,7 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { config } from '../config/index.js';
+import { configFromArgs } from '../config/index.js';
 import { createDeltaBroker } from '../broker/factory.js';
 import { DeltaApiError } from '../broker/delta/DeltaClient.js';
 import { fetchClosedCandles } from '../data/candles.js';
@@ -20,6 +20,9 @@ import { nearestExpiry, pickShortOption } from '../strategy/coveredBuilder.js';
 import { breakEvenStop } from '../strategy/payoff.js';
 import type { OptionQuote, Signal } from '../types.js';
 import { fmtTime } from '../utils/time.js';
+
+/** npm run test:connection -- XAUT  checks XAUT (BTC when no asset is given). */
+const config = configFromArgs();
 
 const c = {
   green: (s: string) => `\x1b[32m${s}\x1b[0m`,
@@ -59,7 +62,7 @@ async function main() {
   const broker = createDeltaBroker(config);
 
   // 1 ─────────────────────────────────────────────
-  section(1, 'Configuration');
+  section(1, `Configuration (${config.ASSET})`);
   ok(`Config loaded — MODE=${config.MODE}, DELTA_ENV=${config.DELTA_ENV}`);
   info(`base URL     : ${config.deltaBaseUrl}`);
   info(`signal       : Supertrend(${config.ST_ATR_PERIOD},${config.ST_FACTOR}) on ${config.ST_FUTURE_SYMBOL} ${config.ST_TIMEFRAME}`);
@@ -183,7 +186,7 @@ async function main() {
   process.exit(failed ? 1 : 0);
 }
 
-/** What the bot would do on a flip right now (per 1 BTC; nothing is ordered). */
+/** What the bot would do on a flip right now (per 1 unit of the underlying; nothing is ordered). */
 function dryRun(signal: Signal, chain: OptionQuote[], futurePrice: number) {
   const label = signal === 'BUY' ? 'Bullish flip: BUY future + SELL call' : 'Bearish flip: SELL future + SELL put';
   const res = pickShortOption(signal, chain, futurePrice, Date.now(), {

@@ -46,6 +46,10 @@ type TgUpdate = {
 const keyboard = (b?: Buttons) =>
   b ? { inline_keyboard: b.map((row) => row.map(([text, data]) => ({ text, callback_data: data }))) } : undefined;
 
+/** Control works only in the owner's own private chat with the bot, never in a group or channel. */
+const isPrivateWith = (chat: TgChat, userId: string | number) => chat.type === 'private' && String(chat.id) === String(userId);
+const PRIVATE_ONLY = '🔒 The strategy can only be controlled from your private chat with the bot. Open the bot and send /panel there.';
+
 const who = (c: TgChat) => `${c.type} ${c.username ? '@' + c.username : (c.title ?? c.first_name ?? '')}`.trim();
 
 /**
@@ -112,6 +116,21 @@ export class Notifier {
   async report(html: string, logText: string): Promise<void> {
     logger.info(logText);
     await this.telegram(html);
+  }
+
+  /**
+   * The same notifier, with every log line, alert and report marked with `tag` (e.g. "BTC"), for one
+   * asset's engine. Shares the chats, subscribers and controls of this one.
+   */
+  scoped(tag: string, badge = tag): Notifier {
+    const parent = this;
+    const s = Object.create(this) as Notifier;
+    s.send = (level, message) => parent.send(level, `[${tag}] ${message}`);
+    s.info = (m) => s.send('info', m);
+    s.warn = (m) => s.send('warn', m);
+    s.error = (m) => s.send('error', m);
+    s.report = (html, logText) => parent.report(`<b>${esc(badge)}</b> │ ${html}`, `[${tag}] ${logText}`);
+    return s;
   }
 
   // ───────── /start subscriptions and admin controls ─────────
@@ -192,6 +211,11 @@ export class Notifier {
         await this.answerCallback(cq.id, '⛔ Only the owner can control the strategy.', true);
         return;
       }
+      if (!isPrivateWith(cq.message.chat, cq.from.id)) {
+        logger.warn(`Telegram: button "${cq.data ?? ''}" from the owner refused (not in the private chat)`);
+        await this.answerCallback(cq.id, PRIVATE_ONLY, true);
+        return;
+      }
       if (!this.controlHandler) {
         await this.answerCallback(cq.id, '⏳ The bot is still starting — try again in a minute.', true);
         return;
@@ -218,6 +242,11 @@ export class Notifier {
           await this.sendTo(String(chat.id), '⛔ Only the owner can control the strategy. You will keep receiving the updates.');
           return;
         }
+        if (!isPrivateWith(chat, fromId)) {
+          logger.warn(`Telegram: ${cmd} from the owner refused (not in the private chat)`);
+          await this.sendTo(String(chat.id), PRIVATE_ONLY);
+          return;
+        }
         if (!this.controlHandler) {
           await this.sendTo(String(chat.id), '⏳ The bot is still starting — try again in a minute.');
           return;
@@ -236,7 +265,7 @@ export class Notifier {
           );
         }
         // The owner also gets the control panel.
-        if (admin && this.controlHandler) {
+        if (admin && isPrivateWith(chat, fromId) && this.controlHandler) {
           await this.runControl({ kind: 'command', name: '/panel', args: [], fromId, chatId: String(chat.id) });
         }
       } else if (cmd === '/stop') {

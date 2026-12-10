@@ -3,8 +3,11 @@
  * opens 1 contract of the future, places a reduce-only stop-market below it, reads it, edits it,
  * cancels it, then closes the contract. Refuses to run unless DELTA_ENV=testnet.
  */
-import { config } from '../config/index.js';
+import { configFromArgs } from '../config/index.js';
 import { createDeltaBroker } from '../broker/factory.js';
+
+/** npm run test:stop-order -- XAUT  uses XAUTUSD (BTC when no asset is given). */
+const config = configFromArgs();
 
 async function main() {
   if (config.DELTA_ENV !== 'testnet' || config.MODE !== 'live') {
