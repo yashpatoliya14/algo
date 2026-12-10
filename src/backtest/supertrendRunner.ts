@@ -8,7 +8,13 @@ import { config } from '../config/index.js';
 import { createDeltaBroker } from '../broker/factory.js';
 import type { Candle } from '../types.js';
 import { fmtTime, timeframeMs } from '../utils/time.js';
-import { runSupertrendBacktest, type StBacktestParams, type StBacktestResult } from './supertrendEngine.js';
+import {
+  runSupertrendBacktest,
+  tradeStats,
+  type StBacktestParams,
+  type StBacktestResult,
+  type StTrade,
+} from './supertrendEngine.js';
 
 /** Annualised volatility of close-to-close log returns. */
 export function realizedVol(candles: Candle[], tfMs: number): number {
@@ -19,11 +25,14 @@ export function realizedVol(candles: Candle[], tfMs: number): number {
   return Math.sqrt(variance * ((365 * 86_400_000) / tfMs));
 }
 
+/** First moment that counts: BT_FROM (UTC midnight) or BT_DAYS before now. Earlier candles only warm up the indicators. */
+const fromMs = config.BT_FROM ? Date.parse(`${config.BT_FROM}T00:00:00Z`) : Date.now() - config.BT_DAYS * 86_400_000;
+
 async function download(timeframe: string, warmup: number): Promise<Candle[]> {
   const tfMs = timeframeMs(timeframe);
   const endSec = Math.floor(Date.now() / 1000);
-  const startSec = endSec - Math.floor((config.BT_DAYS * 86_400_000 + warmup * tfMs) / 1000);
-  console.log(`Downloading ${config.ST_FUTURE_SYMBOL} ${timeframe} candles for ${config.BT_DAYS} days…`);
+  const startSec = Math.floor((fromMs - warmup * tfMs) / 1000);
+  console.log(`Downloading ${config.ST_FUTURE_SYMBOL} ${timeframe} candles since ${fmtTime(fromMs)} (+ ${warmup} for warm-up)…`);
   const candles = (await createDeltaBroker(config).getCandles(config.ST_FUTURE_SYMBOL, timeframe, startSec, endSec)).filter(
     (c) => c.time * 1000 + tfMs <= Date.now(),
   );
@@ -68,7 +77,7 @@ async function main() {
   };
 
   const perBtc = (v: number) => Math.round(v / qty); // USD per 1 BTC of position = "points"
-  const row = (name: string, r: StBacktestResult) => ({
+  const row = (name: string, r: StBacktestResult, signals: number | string = r.signals) => ({
     variant: name,
     trades: r.stats.trades,
     'win %': (r.stats.winRate * 100).toFixed(0),
@@ -78,11 +87,16 @@ async function main() {
     PF: Number.isFinite(r.stats.profitFactor) ? r.stats.profitFactor.toFixed(2) : '∞',
     'max DD pts': perBtc(r.stats.maxDrawdownUsd),
     'hold h': r.stats.avgHoldHours.toFixed(1),
-    signals: r.signals,
+    signals,
     exits: Object.entries(r.stats.byReason).map(([k, v]) => `${k} ${v}`).join(', '),
   });
 
-  const run = (over: Partial<StBacktestParams>) => runSupertrendBacktest(candles, trendCandles, { ...base, ...over });
+  // Trades opened during the warm-up candles are left out (the indicators are still settling).
+  const run = (over: Partial<StBacktestParams>): StBacktestResult => {
+    const r = runSupertrendBacktest(candles, trendCandles, { ...base, ...over });
+    const trades = r.trades.filter((t) => t.entryTime >= fromMs);
+    return { ...r, trades, stats: tradeStats(trades) };
+  };
   const tp = (v: number) => `${(v * 100).toFixed(0)}%`;
   const mine = run({});
   const rows = [
@@ -95,8 +109,26 @@ async function main() {
     row('no break-even SL', run({ useBreakEvenStop: false })),
     row('future only, signal exit (baseline)', run({ useOption: false, useBreakEvenStop: false })),
   ];
+  // The same strategy, year by year (a trade counts in the year it was opened).
+  const byYear = (r: StBacktestResult) => {
+    const years = new Map<number, StTrade[]>();
+    for (const t of r.trades) {
+      const y = new Date(t.entryTime).getUTCFullYear();
+      years.set(y, [...(years.get(y) ?? []), t]);
+    }
+    return [...years].map(([y, trades]) => ({ y, r: { ...r, trades, stats: tradeStats(trades) } }));
+  };
+  const yearRows = [
+    ...byYear(mine).map(({ y, r }) => row(`${y}: YOUR RULES`, r, '')),
+    ...byYear(run({ takeProfitPct: 0 })).map(({ y, r }) => row(`${y}: no take-profit`, r, '')),
+    ...byYear(run({ useOption: false, useBreakEvenStop: false })).map(({ y, r }) => row(`${y}: future only (baseline)`, r, '')),
+  ].sort((a, b) => a.variant.localeCompare(b.variant));
+
   console.log(`P&L in points = USD per 1 BTC of position (× ${qty} BTC for your ${config.ST_CONTRACTS} contract(s)), after fees and bid/ask.`);
+  console.log(`\nWhole period (${fmtTime(fromMs)} → now):`);
   console.table(rows);
+  console.log('\nBy year:');
+  console.table(yearRows);
   console.log(
     `Assumptions: options priced with Black-Scholes at a constant IV; strikes every ${base.strikeStep}; daily expiry ` +
       `${config.EXPIRY_TIME_UTC} UTC; ±${base.halfSpreadPct * 100}% option bid/ask; fees ${base.futFeePct * 100}% (future) and ` +

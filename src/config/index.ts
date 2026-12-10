@@ -41,6 +41,7 @@ const schema = z
     LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error']),
 
     BT_DAYS: num,
+    BT_FROM: z.union([z.literal(''), z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'BT_FROM must be YYYY-MM-DD')]).default(''),
     BT_CONTRACT_VALUE: num,
 
     ST_TIMEFRAME: z.enum(['15m', '30m', '1h', '2h', '4h']),

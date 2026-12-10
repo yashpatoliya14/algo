@@ -76,5 +76,6 @@ export const settings = {
 
   // Backtest data
   BT_DAYS: 365, // history length (npm run backtest)
+  BT_FROM: '', // or a start date, e.g. BT_FROM=2025-01-01 npm run backtest (overrides BT_DAYS); results are also split by year
   BT_CONTRACT_VALUE: 0.001, // BTC per option contract (Delta India)
 };
