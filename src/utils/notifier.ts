@@ -11,7 +11,7 @@ const ALERT_REPEAT_MS = 30 * 60_000;
  * info() and warn() are log-only.
  */
 export class Notifier {
-wh  /** Every chat that receives the messages (TELEGRAM_CHAT_ID may list several, comma-separated). */
+  /** Every chat that receives the messages (TELEGRAM_CHAT_ID may list several, comma-separated). */
   private readonly chatIds: string[];
 
   constructor(
