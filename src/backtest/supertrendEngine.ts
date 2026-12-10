@@ -383,7 +383,9 @@ export function runSupertrendBacktest(entry: Candle[], trendCandles: Candle[], p
 }
 
 /** Win rate, P&L, profit factor, drawdown… of a list of trades (in order). */
-export function tradeStats(trades: StTrade[]): StBacktestResult['stats'] {
+export function tradeStats(
+  trades: { entryTime: number; exitTime: number; pnlUsd: number; reason: string }[],
+): StBacktestResult['stats'] {
   let equity = 0, peak = 0, maxDd = 0, wins = 0, grossWin = 0, grossLoss = 0, holdMs = 0;
   const byReason: Record<string, number> = {};
   for (const tr of trades) {

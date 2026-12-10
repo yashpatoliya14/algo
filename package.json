@@ -10,6 +10,7 @@
     "test:telegram": "tsx src/scripts/testTelegram.ts",
     "test:stop-order": "tsx src/scripts/testStopOrder.ts",
     "backtest": "tsx src/backtest/supertrendRunner.ts",
+    "backtest:binance": "tsx src/backtest/binanceRunner.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

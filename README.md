@@ -45,6 +45,7 @@ On the VPS, change settings by committing `settings.ts` and deploying: `deploy.s
 | `npm run test:telegram` | Checks the bot token, finds your chat ID if missing, sends one test message | No |
 | `npm run test:stop-order` | **Testnet only** (`DELTA_ENV=testnet MODE=live`): places, reads, edits and cancels the exchange stop | Testnet only |
 | `npm run backtest` | Backtests the current rules against a proposed version (option harvest, stricter entries, trend exit, stop buffer, daily stop limit) and each of its rules alone, for the whole period and **by year**; writes `data/supertrend-backtest-trades.csv` and `…-my-version.csv`. `BT_FROM=2025-01-01 npm run backtest` = from 1 Jan 2025 to now | No |
+| `npm run backtest:binance` | 3 years of Binance BTCUSDT candles (no API key; cached in `data/binance/`). Compares **A** directional option selling (1h Supertrend down → sell ATM monthly call, up → put; take-profit at 70% of the premium, stop at 2× the premium, roll with 15 days left) with **B** this bot's rules: trades, win rate, P&L by year and by month for 0.1 BTC a trade. Options are Black-Scholes at IV = 30-day realized vol. `BT_YEARS`, `BT_SIZE_BTC`, `OS_TP`, `OS_SL`, `OS_ROLL_DAYS`, `OS_IV_MULT` change it | No |
 | `npm start` | Runs the bot (`MODE` from `.env`; paper = simulated fills on real quotes) | Only in `MODE=live` |
 
 A safe paper trial on your PC that doesn't touch the real state file:
