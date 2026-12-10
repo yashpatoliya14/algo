@@ -1,11 +1,12 @@
 /**
- * npm run backtest:binance — 3 years (BT_YEARS) of Binance BTCUSDT candles, two strategies:
+ * npm run backtest:binance — 3 years (BT_YEARS) of Binance BTCUSDT candles, two strategies.
+ * npm run backtest:delta   — the same on Delta Exchange India BTCUSD candles, 2 years by default.
  *   A. Directional option selling (video): 1h Supertrend, sell an ATM monthly CALL in a downtrend / PUT in an
  *      uptrend, take-profit at 70% of the premium, stop-loss at 2× the premium, roll with 15 days left.
  *   B. This bot's current rules: 15m EMA 9/15 cross with the 1h Supertrend, future + short daily option.
  * Prints trades, win rate, P&L by year and by month, and writes CSVs to data/.
  *
- * Settings (environment variables): BT_YEARS=3  BT_SIZE_BTC=0.1  BT_SYMBOL=BTCUSDT
+ * Settings (environment variables): BT_YEARS=3 (Delta: 2)  BT_SIZE_BTC=0.1  BT_SYMBOL=BTCUSDT (Delta: ST_FUTURE_SYMBOL)
  *   OS_TP=0.7  OS_SL=2  OS_ROLL_DAYS=15  OS_IV_MULT=1  OS_STRIKE_STEP=500  OS_HALF_SPREAD=0.015
  */
 import fs from 'node:fs';
@@ -13,7 +14,8 @@ import path from 'node:path';
 import { config } from '../config/index.js';
 import type { Candle } from '../types.js';
 import { fmtTime, timeframeMs } from '../utils/time.js';
-import { binanceCandles } from './binance.js';
+import { createDeltaBroker } from '../broker/factory.js';
+import { binanceCandles, cachedCandles } from './binance.js';
 import { runOptionSellBacktest, type OsParams } from './optionSellEngine.js';
 import { runSupertrendBacktest, tradeStats, type StBacktestParams } from './supertrendEngine.js';
 
@@ -24,9 +26,22 @@ const env = (name: string, def: number) => {
   return n;
 };
 const DAY_MS = 86_400_000;
-const YEARS = env('BT_YEARS', 3);
+const SOURCE = (process.argv[2] || process.env.BT_SOURCE || 'binance').toLowerCase();
+if (SOURCE !== 'binance' && SOURCE !== 'delta') throw new Error(`Unknown data source "${SOURCE}" (binance or delta)`);
+const DELTA = SOURCE === 'delta';
+const YEARS = env('BT_YEARS', DELTA ? 2 : 3);
 const SIZE = env('BT_SIZE_BTC', 0.1);
-const SYMBOL = process.env.BT_SYMBOL || 'BTCUSDT';
+const SYMBOL = process.env.BT_SYMBOL || (DELTA ? config.ST_FUTURE_SYMBOL : 'BTCUSDT');
+
+/** Closed candles from startMs to now from the chosen exchange (cached in data/<source>/). */
+function candlesFrom(interval: string, startMs: number): Promise<Candle[]> {
+  if (!DELTA) return binanceCandles(SYMBOL, interval, startMs);
+  const tfMs = timeframeMs(interval);
+  const file = path.resolve('data', 'delta', `${SYMBOL}-${interval}.json`);
+  return cachedCandles(file, tfMs, startMs, (fromMs, toMs) =>
+    createDeltaBroker(config).getCandles(SYMBOL, interval, Math.floor(fromMs / 1000), Math.floor(toMs / 1000)),
+  );
+}
 
 interface T {
   entryTime: number;
@@ -83,10 +98,16 @@ function table(strategies: [string, T[]][], key: (t: T) => string) {
 
 async function main() {
   const fromMs = Date.UTC(new Date().getUTCFullYear() - YEARS, new Date().getUTCMonth(), new Date().getUTCDate());
-  console.log(`Downloading ${SYMBOL} 1h and 15m candles from Binance since ${fmtTime(fromMs)} (cached in data/binance/)…`);
-  const h1 = await binanceCandles(SYMBOL, '1h', fromMs - 60 * DAY_MS); // 60 days to warm up the Supertrend and the vol
-  const m15 = await binanceCandles(SYMBOL, '15m', fromMs - 5 * DAY_MS);
-  const h4 = await binanceCandles(SYMBOL, '4h', fromMs - 120 * DAY_MS);
+  const exchange = DELTA ? 'Delta Exchange India' : 'Binance';
+  console.log(`Downloading ${SYMBOL} 15m, 1h and 4h candles from ${exchange} since ${fmtTime(fromMs)} (cached in data/${SOURCE}/)…`);
+  const h1 = await candlesFrom('1h', fromMs - 60 * DAY_MS); // 60 days to warm up the Supertrend and the vol
+  const m15 = await candlesFrom('15m', fromMs - 5 * DAY_MS);
+  const h4 = await candlesFrom('4h', fromMs - 120 * DAY_MS);
+  for (const [tf, c] of [['1h', h1], ['15m', m15], ['4h', h4]] as const) {
+    if (!c.length) throw new Error(`${exchange} returned no ${tf} candles for ${SYMBOL}.`);
+    if (c[0]!.time * 1000 > fromMs + 7 * DAY_MS)
+      console.log(`  Note: ${exchange} ${tf} history starts only at ${fmtTime(c[0]!.time * 1000)}; the results start there.`);
+  }
   const first = (c: Candle[]) => fmtTime(c[0]!.time * 1000);
   console.log(
     `Got ${h1.length} 1h candles (${first(h1)} →) and ${m15.length} 15m candles (${first(m15)} →); ` +
@@ -157,7 +178,7 @@ async function main() {
   const monthly = table([[A, optionSell], [B, bot]], monthKey);
   console.table(monthly);
   console.log(
-    `Assumptions: Binance spot ${SYMBOL} prices (Delta's BTCUSD tracks it closely). No historical option prices exist, so ` +
+    `Assumptions: ${exchange} ${SYMBOL} prices${DELTA ? '' : " (Delta's BTCUSD tracks it closely)"}. No historical option prices are available, so ` +
       `options are Black-Scholes. A: ATM monthly (last Friday, ${config.EXPIRY_TIME_UTC} UTC), strikes every ${os.strikeStep}, ` +
       `IV = 30-day realized vol × ${os.ivMult} (min ${os.ivFloor}), ±${os.halfSpreadPct * 100}% bid/ask, fee ` +
       `${os.optFeePct * 100}% of notional per side capped at ${os.feeCapPct * 100}% of the premium. TP/SL checked on 1h highs/lows.`,
@@ -167,9 +188,9 @@ async function main() {
   const csv = (rows: Record<string, unknown>[]) =>
     [Object.keys(rows[0] ?? {}).join(','), ...rows.map((r) => Object.values(r).join(','))].join('\n');
   const files: [string, Record<string, unknown>[]][] = [
-    ['binance-backtest-monthly.csv', monthly],
+    [`${SOURCE}-backtest-monthly.csv`, monthly],
     [
-      'binance-backtest-option-sell-trades.csv',
+      `${SOURCE}-backtest-option-sell-trades.csv`,
       optionSell.map((t) => ({
         type: t.type,
         strike: t.strike,
@@ -186,7 +207,7 @@ async function main() {
       })),
     ],
     [
-      'binance-backtest-bot-trades.csv',
+      `${SOURCE}-backtest-bot-trades.csv`,
       bot.map((t) => ({
         direction: t.direction,
         entry: new Date(t.entryTime).toISOString(),

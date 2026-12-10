@@ -1,6 +1,6 @@
 /**
- * Public Binance spot klines (no API key). Used by `npm run backtest:binance` for long histories
- * (Delta's public candle API only goes back so far). Downloads are cached in data/binance/.
+ * Public Binance spot klines (no API key) for `npm run backtest:binance`, and the candle cache that
+ * `npm run backtest:delta` uses too. Downloads are cached in data/binance/ (data/delta/).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,31 +42,49 @@ async function getPage(symbol: string, interval: string, startMs: number, endMs:
   throw new Error(`Binance download failed: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`);
 }
 
-/** Closed candles from startMs to now, read from / added to the cache file. */
-export async function binanceCandles(symbol: string, interval: string, startMs: number): Promise<Candle[]> {
-  const tfMs = timeframeMs(interval);
-  const file = path.resolve('data', 'binance', `${symbol}-${interval}.json`);
+/**
+ * Closed candles from startMs to now, kept in a cache file: only what comes after the cached candles is
+ * downloaded (all of it again if the cache starts too late). `fetchRange` returns candles opening in [from, to).
+ */
+export async function cachedCandles(
+  file: string,
+  tfMs: number,
+  startMs: number,
+  fetchRange: (fromMs: number, toMs: number) => Promise<Candle[]>,
+): Promise<Candle[]> {
   let cached: Candle[] = [];
   try {
     cached = JSON.parse(fs.readFileSync(file, 'utf8')) as Candle[];
   } catch {
     /* no cache yet */
   }
-  // Use the cache only if it reaches back far enough; then fetch just what comes after it.
   if (!cached.length || cached[0]!.time * 1000 > startMs) cached = [];
   const now = Date.now();
-  let from = cached.length ? cached.at(-1)!.time * 1000 + tfMs : startMs;
-  const fresh: Candle[] = [];
-  let pages = 0;
-  while (from + tfMs <= now) {
-    const rows = await getPage(symbol, interval, from, now);
-    if (!rows.length) break;
-    fresh.push(...parseKlines(rows));
-    from = rows.at(-1)![0] + tfMs;
-    if (++pages % 20 === 0) process.stdout.write(`  ${symbol} ${interval}: ${cached.length + fresh.length} candles…\n`);
-  }
-  const all = [...cached, ...fresh].filter((c) => c.time * 1000 + tfMs <= now); // closed candles only
+  const from = cached.length ? cached.at(-1)!.time * 1000 + tfMs : startMs;
+  const fresh = from + tfMs <= now ? await fetchRange(from, now) : [];
+  const bySec = new Map<number, Candle>();
+  for (const c of [...cached, ...fresh]) if (c.time * 1000 + tfMs <= now) bySec.set(c.time, c); // closed candles only
+  const all = [...bySec.values()].sort((a, b) => a.time - b.time);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(all));
   return all.filter((c) => c.time * 1000 >= startMs);
+}
+
+/** Binance candles from startMs to now, cached in data/binance/. */
+export function binanceCandles(symbol: string, interval: string, startMs: number): Promise<Candle[]> {
+  const tfMs = timeframeMs(interval);
+  const file = path.resolve('data', 'binance', `${symbol}-${interval}.json`);
+  return cachedCandles(file, tfMs, startMs, async (fromMs, toMs) => {
+    const out: Candle[] = [];
+    let from = fromMs;
+    let pages = 0;
+    while (from + tfMs <= toMs) {
+      const rows = await getPage(symbol, interval, from, toMs);
+      if (!rows.length) break;
+      out.push(...parseKlines(rows));
+      from = rows.at(-1)![0] + tfMs;
+      if (++pages % 20 === 0) process.stdout.write(`  ${symbol} ${interval}: ${out.length} candles…\n`);
+    }
+    return out;
+  });
 }
