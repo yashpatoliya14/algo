@@ -1,34 +1,65 @@
-# 1H Supertrend → Future + Short 0DTE Option Bot (Delta Exchange)
+# 4H Supertrend → Covered Call / Covered Put Bot (Delta Exchange)
 
-On every closed **1H candle** the bot checks the Supertrend (10, 3) of the BTCUSD perpetual:
+On every closed **4H candle** the bot checks the Supertrend (10, 3) of the BTCUSD perpetual:
 
 | Signal | Action |
 |---|---|
-| Supertrend flips **UP** (BUY) | **Buy the future** and **sell the ATM call** of the nearest daily expiry |
-| Supertrend flips **DOWN** (SELL) | **Sell the future** and **sell the ATM put** of the nearest daily expiry |
+| Supertrend **bullish** (flips UP) | **Buy the future** + **sell the ATM call** of the nearest daily expiry, same lots (covered call) |
+| Supertrend **bearish** (flips DOWN) | **Sell the future** + **sell the ATM put** of the nearest daily expiry, same lots (covered put) |
 | Bot starts while flat | Opens right away in the **current** Supertrend direction (`ST_ENTER_ON_START`), unless a trade in this trend was already stopped out |
 | Opposite flip while a position is open | Close the open position, then open the new one |
-| Price reaches the **break-even** of the combined payoff | Close everything and stay flat until the next flip |
-| 10 min before the option expires | Buy it back, sell the next expiry's option, move the stop to the new break-even |
+| Price reaches the **stop-loss** = break-even of the combined payoff **− 100 points** (long) / **+ 100 points** (short) | Close everything and stay flat until the next flip |
+| 10 min before the option expires | Buy it back, sell the next day's ATM option, move the stop to the new break-even ± 100 |
 
-A stop-market order also rests **on Delta** a little beyond the break-even, so the future is protected even when the bot or VPS is down.
-Telegram gets a start message, every open and close, a status report every 2 hours, and alerts. See [PLAN-SUPERTREND.md](PLAN-SUPERTREND.md) for the full design, payoff maths and backtest results.
+Lots come from `LOTS` in `.env` (1 lot = 0.001 BTC); the option lots always match the future.
+A stop-market order also rests **on Delta** a little beyond the bot's stop, so the future is protected even when the bot or VPS is down.
+Telegram gets a start message, every open and close, a status report every 4 hours, and alerts.
+
+## Backtest (`npm run backtest`)
+
+Delta BTCUSD 4H candles, 7 Nov 2024 → 10 Dec 2026 (763 days, BTC 76,094 → 47,228, −38%). P&L in **points** = USD per 1 BTC of position; with `LOTS=1` (0.001 BTC) divide by 1,000 for dollars.
+
+| | |
+|---|---|
+| Net P&L | **+210,092 pts** ($210 at LOTS=1) |
+| Trades | 111 (4.4 a month), 41% won |
+| Avg win / avg loss | +5,387 / −580 pts |
+| Profit factor | 6.57 |
+| Max drawdown | 6,632 pts |
+| Premium collected / fees | 626,682 / 41,165 pts |
+| Profitable months | 21 of 26 |
+
+The edge is the option premium: the future alone on the same signals lost 5,343 pts. Delta has no historical option prices, so options are Black-Scholes priced at a constant **60% IV** with ±1% bid/ask. That assumption drives the result:
+
+| Change | P&L pts | Max DD |
+|---|---|---|
+| IV 80% | +437,993 | 4,591 |
+| IV 50% | +81,555 | 11,200 |
+| IV = realized vol (46%) | +59,620 | 12,047 |
+| IV 40% | +16,120 | 12,572 |
+| ±5% option bid/ask | +161,736 | 7,412 |
+| IV = realized **and** ±5% bid/ask | +36,765 | 13,991 |
+| SL buffer 0 / 200 / 500 pts | +184,547 / +219,325 / +228,063 | 7,374 / 7,387 / 7,242 |
+| No SL (flip exit only) | +253,957 | 15,124 |
+| 1H Supertrend instead of 4H | +153,431 | 12,142 |
+
+Every trade is written to `data/supertrend-backtest-trades.csv`. Funding on the perpetual is not included.
 
 ## Setup
 
 ```bash
 npm install
-cp .env.example .env      # then add API keys, Telegram token/chat ID, MODE
+cp .env.example .env      # then add LOTS, Telegram token/chat ID, Delta API keys
 ```
 
 ### Configuration
 
 | Where | What |
 |---|---|
-| `.env` (git-ignored) | Secrets, run mode and size: `MODE`, `DELTA_ENV`, `DELTA_API_KEY`, `DELTA_API_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `LOTS` (1 lot = 0.001 BTC) |
-| [src/config/settings.ts](src/config/settings.ts) (in git) | Every strategy setting, with a comment on each: Supertrend, strikes, size, stops, rolls, Telegram status interval (`TG_STATUS_EVERY_HOURS`), backtest |
+| `.env` (git-ignored) | `LOTS` (1 lot = 0.001 BTC), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `DELTA_API_KEY`, `DELTA_API_SECRET` only |
+| [src/config/settings.ts](src/config/settings.ts) (in git) | `MODE` (paper/live), `DELTA_ENV` and every strategy setting, with a comment on each: Supertrend, strikes, size, stops, rolls, Telegram status interval (`TG_STATUS_EVERY_HOURS`), backtest |
 
-Both are checked together at startup (zod); a bad value stops the bot with a clear message.
+Any setting can also be put in `.env` under the same name (e.g. `MODE=live`); `.env` wins. Both are checked together at startup (zod); a bad value stops the bot with a clear message.
 To change a setting for one run only, set an environment variable with the same name, e.g. `ST_CONTRACTS=2 npm start`.
 On the VPS, change settings by committing `settings.ts` and deploying: `deploy.sh` resets the code to git, so a direct edit there would be lost.
 
@@ -42,7 +73,7 @@ On the VPS, change settings by committing `settings.ts` and deploying: `deploy.s
 | `npm run test:telegram` | Checks the bot token, finds your chat ID if missing, sends one test message | No |
 | `npm run test:stop-order` | **Testnet only** (`DELTA_ENV=testnet MODE=live`): places, reads, edits and cancels the exchange stop | Testnet only |
 | `npm run backtest` | Backtests the strategy and compares variants; writes `data/supertrend-backtest-trades.csv` | No |
-| `npm start` | Runs the bot (`MODE` from `.env`; paper = simulated fills on real quotes) | Only in `MODE=live` |
+| `npm start` | Runs the bot (`MODE` from settings.ts or `.env`; paper = simulated fills on real quotes) | Only in `MODE=live` |
 
 A safe paper trial on your PC that doesn't touch the real state file:
 
@@ -54,8 +85,8 @@ ST_STATE_FILE=data/trial-state.json npm start      # Ctrl+C to stop; delete data
 
 1. **Config**: settings and `.env` are valid, which URL, mode and keys are in use.
 2. **Public API**: Delta is reachable, the latency, and **clock skew**. Signed requests fail if your PC clock is more than about 5s off.
-3. **Candles + Supertrend**: the last closed 1H candle, the Supertrend line, the trend, and recent flips.
-4. **Option chain**: the nearest expiry and a **dry run** of both trades: the option it would sell, the break-even stop and the Delta stop.
+3. **Candles + Supertrend**: the last closed 4H candle, the Supertrend line, the trend, and recent flips.
+4. **Option chain**: the nearest expiry and a **dry run** of both trades: the option it would sell, the stop (break-even ± 100) and the Delta stop.
 5. **Auth** (only when API keys are set): wallet balances and open positions. If something fails it shows a hint, such as IP not whitelisted, wrong environment or clock skew.
 6. **Storage**: the `data/` folder is writable.
 
@@ -99,7 +130,7 @@ sudo npm install -g pm2
 # 2. Code + secrets
 git clone https://github.com/yashpatoliya14/algo.git ~/algo
 cd ~/algo
-cp .env.example .env && nano .env      # MODE=paper first, API keys, Telegram token + chat ID
+cp .env.example .env && nano .env      # LOTS, Telegram token + chat ID, Delta API keys (add MODE=live only when ready)
 chmod 600 .env
 npm ci
 
@@ -146,7 +177,7 @@ set `MODE=live` in `.env`, run `npm run test:connection`, then `pm2 restart supe
 - **Reconcile on start:** the saved state is compared with the positions on Delta. If they don't match, the bot halts (no trading) and alerts.
   ⚠ Do not hold other manual BTCUSD or BTC option positions on this account. The bot would see them as a mismatch.
 - **Kill switch:** create an empty file named `KILL_SWITCH` in the project folder to block new entries. Exits keep working.
-- **Telegram:** formatted messages on start, open and close, a status report every 2 hours, and alerts when something needs you. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+- **Telegram:** formatted messages on start, open and close, a status report every 4 hours, and alerts when something needs you. Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
   Anyone else who opens the bot and presses **Start** is subscribed automatically and gets the same messages; `/stop` unsubscribes (saved in `data/telegram-subscribers.json`). Set `TG_OPEN_SUBSCRIBE: false` in `src/config/settings.ts` to limit messages to `TELEGRAM_CHAT_ID`.
 
 ## Project layout
@@ -160,7 +191,7 @@ src/
   indicators/      ATR + Supertrend
   strategy/        supertrendSignal (flip), coveredBuilder (0DTE option pick), payoff (expiry payoff + break-even)
   engine/          OrderExecutor (leg ordering), CoveredPositionManager (positions, stops, rolls),
-                   SupertrendScheduler (hourly candle job + 10 s monitor)
+                   SupertrendScheduler (4H candle job + 10 s monitor)
   store/           JSON state persistence
   backtest/        Black-Scholes, Supertrend backtest engine and runner
   scripts/         testConnection, testStopOrder

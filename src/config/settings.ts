@@ -1,15 +1,16 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Bot settings (not secret, kept in git).
 //
-// .env holds only the secrets and the run mode (MODE, DELTA_ENV, API keys,
-// Telegram). Everything you tune lives here.
+// .env holds only LOTS, Telegram and the Delta API keys. Everything else lives here.
 //
-// Any key below can still be overridden for one run with an environment
-// variable of the same name, e.g.  ST_CONTRACTS=2 npm start
+// Any key below can still be overridden with an environment variable (or a
+// .env line) of the same name, e.g.  MODE=live  or  ST_STOP_BUFFER_POINTS=150
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const settings = {
   // ───────── General ─────────
+  MODE: 'paper', // paper = real Delta quotes, simulated fills | live = REAL orders on Delta
+  DELTA_ENV: 'production', // production (api.india.delta.exchange) | testnet (needs testnet API keys)
   LOG_LEVEL: 'info', // trace | debug | info | warn | error
   PAPER_START_BALANCE: 10000, // paper account start balance (USD)
 
@@ -23,8 +24,8 @@ export const settings = {
   // ═════════ Supertrend covered-option strategy ═════════
   // Flip UP   → BUY future + SELL nearest-expiry call
   // Flip DOWN → SELL future + SELL nearest-expiry put
-  // Stop = break-even of the combined payoff (moves when the option is rolled)
-  ST_TIMEFRAME: '1h', // 15m | 30m | 1h | 2h | 4h
+  // Stop = break-even of the combined payoff ± ST_STOP_BUFFER_POINTS (moves when the option is rolled)
+  ST_TIMEFRAME: '4h', // 15m | 30m | 1h | 2h | 4h
   ST_ATR_PERIOD: 10,
   ST_FACTOR: 3,
   ST_WARMUP_CANDLES: 200,
@@ -32,22 +33,23 @@ export const settings = {
   ST_FUTURE_SYMBOL: 'BTCUSD', // perpetual future traded and watched for the stop
   ST_CONTRACTS: 1, // lots of the future (1 lot = 0.001 BTC); the option lots match it. LOTS in .env overrides this.
   ST_STRIKE_STEPS: 0, // 0 = ATM, 1 = one strike OTM, …
+  ST_STOP_BUFFER_POINTS: 100, // stop 100 points beyond the break-even (LONG: below it, SHORT: above it)
   ST_MIN_MINUTES_TO_EXPIRY: 60, // "0DTE" = nearest expiry with at least this much time left
   ST_ROLL_MINUTES: 10, // buy the option back this long before expiry…
   ST_ROLL: true, // …and sell the next expiry's option (false = keep the future alone)
-  ST_ROLL_SAME_STRIKE: true, // roll into the SAME strike (may be OTM/ITM by then); not listed/liquid → ATM ± ST_STRIKE_STEPS
+  ST_ROLL_SAME_STRIKE: false, // false = sell the ATM option again at every roll; true = roll into the SAME strike
   // LOTS changed in .env + restart → at startup the open position is resized (future + option) to the new LOTS.
   ST_POLL_SEC: 10, // how often the stop and roll are checked
   ST_STATE_FILE: 'data/supertrend-state.json',
 
   // Stop-market order kept ON DELTA for the future (protects the position if the bot/VPS is down).
-  // It sits a little beyond the break-even, so the bot's own stop (exactly at break-even) acts first.
+  // It sits a little beyond the bot's stop (break-even ± 100), so the bot's own stop acts first.
   ST_EXCHANGE_STOP: true,
-  ST_EXCHANGE_STOP_BUFFER_PCT: 0.002, // 0.2% beyond the break-even (~100 points at 50k)
+  ST_EXCHANGE_STOP_BUFFER_PCT: 0.002, // 0.2% beyond the bot's stop (~200 points at 100k)
   ST_EXCHANGE_STOP_TRIGGER: 'mark_price', // mark_price | last_traded_price | spot_price
 
   // Telegram gets: bot started, position opened, position closed, a status report every N hours, and alerts.
-  TG_STATUS_EVERY_HOURS: 2, // status report (Supertrend, position, stops, open P&L) every N hours; 0 = off
+  TG_STATUS_EVERY_HOURS: 4, // status report (Supertrend, position, stops, open P&L) every N hours; 0 = off
   // true = anyone who opens the bot and presses Start gets all of these messages (/stop to leave), on top of
   // TELEGRAM_CHAT_ID. false = only the chat IDs in TELEGRAM_CHAT_ID receive anything.
   TG_OPEN_SUBSCRIBE: true,
@@ -67,6 +69,6 @@ export const settings = {
   MIN_OI: 0, // minimum open interest of the option sold
 
   // Backtest data
-  BT_DAYS: 365, // history length (npm run backtest)
+  BT_DAYS: 730, // history length (npm run backtest): 2 years
   BT_CONTRACT_VALUE: 0.001, // BTC per option contract (Delta India)
 };

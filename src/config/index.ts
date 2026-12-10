@@ -1,4 +1,4 @@
-// Config = src/config/settings.ts (tuning, in git) + .env (secrets and run mode).
+// Config = src/config/settings.ts (tuning, in git) + .env (LOTS, Telegram, Delta API keys).
 // An environment variable with a setting's name overrides it for that run.
 import 'dotenv/config';
 import { z } from 'zod';
@@ -50,6 +50,7 @@ const schema = z
     ST_FUTURE_SYMBOL: z.string(),
     ST_CONTRACTS: int,
     ST_STRIKE_STEPS: int,
+    ST_STOP_BUFFER_POINTS: num.min(0),
     ST_MIN_MINUTES_TO_EXPIRY: num,
     ST_ROLL_MINUTES: num,
     ST_ROLL: bool,

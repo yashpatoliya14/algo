@@ -2,7 +2,7 @@
   "name": "supertrend-strategy",
   "version": "1.0.0",
   "private": true,
-  "description": "1H Supertrend strategy on Delta Exchange: BTCUSD future + short 0DTE option, stop at the payoff break-even",
+  "description": "4H Supertrend covered call / covered put on Delta Exchange: BTCUSD future + short ATM daily option, stop at the payoff break-even ± 100 points",
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",

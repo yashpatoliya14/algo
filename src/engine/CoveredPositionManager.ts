@@ -53,8 +53,8 @@ const usd = (v: number) => `${v < 0 ? '-' : ''}$${Math.abs(v).toFixed(2)}`;
 const opposite = (side: Side): Side => (side === 'BUY' ? 'SELL' : 'BUY');
 
 /**
- * Trigger price of the exchange stop: the break-even pushed `bufferPct` further away, so the bot
- * (which exits right at the break-even) normally acts first. Rounded to the tick, away from the price.
+ * Trigger price of the exchange stop: the bot's stop pushed `bufferPct` further away, so the bot
+ * (which exits right at its stop) normally acts first. Rounded to the tick, away from the price.
  */
 export function exchangeStopPrice(pos: CoveredPosition, bufferPct: number, tick: number): number | null {
   if (pos.stopLevel === null) return null;
@@ -77,9 +77,12 @@ export function positionLegs(pos: CoveredPosition): PayoffLeg[] {
   return legs;
 }
 
-/** Stop = break-even of the whole position (open legs + booked P&L) on the losing side of `price`. */
-export function stopFor(pos: CoveredPosition, price: number): number | null {
-  return breakEvenStop(positionLegs(pos), pos.realizedUsd, pos.direction, price);
+/**
+ * Stop = break-even of the whole position (open legs + booked P&L) on the losing side of `price`,
+ * pushed `bufferPoints` further away (ST_STOP_BUFFER_POINTS).
+ */
+export function stopFor(pos: CoveredPosition, price: number, bufferPoints = 0): number | null {
+  return breakEvenStop(positionLegs(pos), pos.realizedUsd, pos.direction, price, bufferPoints);
 }
 
 /** True when `price` has reached the stop (a missing stop means there is no break-even left: exit). */
@@ -91,7 +94,7 @@ export function stopHit(pos: CoveredPosition, price: number): boolean {
 /**
  * Supertrend covered-option position:  FLAT ⇄ LONG (long future + short call) / SHORT (short future + short put)
  *  - opposite flip      → close everything, open the other side
- *  - price hits the break-even of the payoff → close everything (STOP_LOSS), stay flat until the next flip
+ *  - price hits the break-even of the payoff ± ST_STOP_BUFFER_POINTS → close everything (STOP_LOSS), stay flat until the next flip
  *  - option near expiry → buy it back, sell the next expiry's option (roll; same strike with ST_ROLL_SAME_STRIKE),
  *    move the stop to the new break-even
  *  - LOTS changed in .env → resize the open future and option to the new size
@@ -228,7 +231,7 @@ export class CoveredPositionManager {
       openedAt: new Date().toISOString(),
       signalCandleTime: candleTime,
     };
-    pos.stopLevel = stopFor(pos, futFill.avgPrice);
+    pos.stopLevel = stopFor(pos, futFill.avgPrice, this.cfg.ST_STOP_BUFFER_POINTS);
     this.state.position = pos;
     this.save();
     await this.placeExchangeStop(pos);
@@ -237,7 +240,7 @@ export class CoveredPositionManager {
       openedReport(this.cfg, pos, why),
       `OPENED ${direction}: ${futSpec.side} ${futSize}x ${futSpec.symbol} @ ${futFill.avgPrice} + ` +
         `SELL ${optSize}x ${opt.symbol} @ ${optFill.avgPrice} (premium ${usd(pos.premiumUsd)}, exp ${fmtTime(opt.expiry)}) | ` +
-        `SL at break-even ${pos.stopLevel?.toFixed(1) ?? 'none'}` +
+        `SL ${this.slText(pos)}` +
         (pos.stopOrderId ? ` (exchange stop ${pos.exchangeStop})` : ''),
     );
     return true;
@@ -267,16 +270,23 @@ export class CoveredPositionManager {
     // A roll that could not sell (no liquid strike, rejected order): keep trying, the future is uncovered.
     if (!pos.option && this.cfg.ST_ROLL && nowMs - this.lastSellAttempt >= RESELL_RETRY_MS) {
       const note = await this.sellNextOption(price);
-      pos.stopLevel = stopFor(pos, price);
+      pos.stopLevel = stopFor(pos, price, this.cfg.ST_STOP_BUFFER_POINTS);
       this.save();
       await this.moveExchangeStop(pos);
-      if (pos.option) await this.notify.info(`${note} | SL at break-even ${pos.stopLevel?.toFixed(1) ?? 'none'}`);
+      if (pos.option) await this.notify.info(`${note} | SL ${this.slText(pos)}`);
       return pos.option ? 'ROLL' : null;
     }
     return null;
   }
 
   /** Buys back the expiring option and (if ST_ROLL) sells the next expiry's option. */
+  /** "95,150.0 (break-even − 100)" for Telegram and logs. */
+  private slText(pos: CoveredPosition): string {
+    if (pos.stopLevel === null) return 'none';
+    const b = this.cfg.ST_STOP_BUFFER_POINTS;
+    return `${pos.stopLevel.toFixed(1)} (break-even${b ? ` ${pos.direction === 'LONG' ? '−' : '+'} ${b}` : ''})`;
+  }
+
   async rollOption(price: number): Promise<void> {
     const pos = this.state.position;
     if (!pos?.option) return;
@@ -294,11 +304,11 @@ export class CoveredPositionManager {
     }
 
     const note = this.cfg.ST_ROLL ? await this.sellNextOption(price) : 'not rolled (ST_ROLL=false)';
-    pos.stopLevel = stopFor(pos, price);
+    pos.stopLevel = stopFor(pos, price, this.cfg.ST_STOP_BUFFER_POINTS);
     this.save();
     await this.moveExchangeStop(pos);
     await this.notify.info(
-      `${old.symbol} bought back (booked so far ${usd(pos.realizedUsd)}); ${note} | SL at break-even ${pos.stopLevel?.toFixed(1) ?? 'none'}`,
+      `${old.symbol} bought back (booked so far ${usd(pos.realizedUsd)}); ${note} | SL ${this.slText(pos)}`,
     );
   }
 
@@ -416,13 +426,13 @@ export class CoveredPositionManager {
       );
     }
     const price = await this.broker.getSpotPrice(this.cfg.ST_FUTURE_SYMBOL);
-    pos.stopLevel = stopFor(pos, price);
+    pos.stopLevel = stopFor(pos, price, this.cfg.ST_STOP_BUFFER_POINTS);
     this.save();
     await this.moveExchangeStop(pos, true);
     if (done.length) {
       await this.notify.info(
         `Resized ${pos.direction}: ${fromLots} → ${f.size} lot(s) | ${done.join('; ')} | now ${f.size}x ${f.symbol} + ` +
-          `${pos.option ? `${pos.option.size}x ${pos.option.symbol}` : 'no option'} | SL at break-even ${pos.stopLevel?.toFixed(1) ?? 'none'}`,
+          `${pos.option ? `${pos.option.size}x ${pos.option.symbol}` : 'no option'} | SL ${this.slText(pos)}`,
       );
     }
     return true;

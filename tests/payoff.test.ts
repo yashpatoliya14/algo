@@ -44,4 +44,13 @@ describe('payoff and break-even', () => {
     const legs = coveredCall(50_000, 48_000, 1_500);
     expect(breakEvenStop(legs, 0, 'LONG', 50_000)).toBeNull();
   });
+
+  it('100-point buffer: covered call stop 100 below the break-even, covered put stop 100 above', () => {
+    expect(breakEvenStop(coveredCall(50_000, 50_000, 700), 0, 'LONG', 50_000, 100)).toBeCloseTo(49_200);
+    const put: PayoffLeg[] = [
+      { kind: 'FUTURE', side: 'SELL', price: 50_000, qty: 0.001 },
+      { kind: 'PUT', side: 'SELL', price: 650, strike: 50_000, qty: 0.001 },
+    ];
+    expect(breakEvenStop(put, 0, 'SHORT', 50_000, 100)).toBeCloseTo(50_750);
+  });
 });

@@ -12,6 +12,7 @@ const cfg = {
   ST_FUTURE_SYMBOL: 'BTCUSD',
   ST_CONTRACTS: 1,
   ST_STRIKE_STEPS: 0,
+  ST_STOP_BUFFER_POINTS: 100,
   ST_EXCHANGE_STOP: true,
   ST_EXCHANGE_STOP_BUFFER_PCT: 0.002,
   ST_ENTER_ON_START: true,
@@ -87,7 +88,7 @@ describe('Telegram reports', () => {
     expect(m).toContain('BUY 1 lot @ 50,790.0');
     expect(m).toContain('SELL 1 lot C-BTC-50800-101226');
     expect(m).toContain('exp 10 Dec, 17:30 IST');
-    expect(m).toContain('50,003.0 (break-even)');
+    expect(m).toContain('50,003.0 (break-even − 100)');
     expect(m).toContain('49,902.5');
   });
 
@@ -95,7 +96,7 @@ describe('Telegram reports', () => {
     const t = trade(-0.05);
     const m = closedReport(cfg, t, tradeTotals([trade(1.2), t]));
     expect(m).toContain('❌ <b>LONG Closed</b> · -$0.05');
-    expect(m).toContain('Stop hit (break-even)');
+    expect(m).toContain('Stop hit (break-even ± buffer)');
     expect(m).toContain('50,790.0 → 50,003.0');
     expect(m).toContain('3h 20m');
     expect(m).toContain('2 · 1 won · +$1.15');

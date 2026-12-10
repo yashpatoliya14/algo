@@ -14,6 +14,8 @@ export interface StBacktestParams {
   useOption: boolean;
   /** false = no break-even stop: only Supertrend flips close trades. */
   useBreakEvenStop: boolean;
+  /** Stop this many points beyond the break-even (live: ST_STOP_BUFFER_POINTS). */
+  stopBufferPoints: number;
   /** Sell the next expiry's option when one expires (live: ST_ROLL). */
   roll: boolean;
   strikeStep: number;
@@ -120,7 +122,7 @@ export function runSupertrendBacktest(candles: Candle[], p: StBacktestParams): S
   };
   const stopOf = (ps: Pos, s: number) =>
     // Fees are left out of the break-even, as in the live bot (it does not know them).
-    p.useBreakEvenStop ? breakEvenStop(legs(ps), ps.realized, ps.direction, s) : null;
+    p.useBreakEvenStop ? breakEvenStop(legs(ps), ps.realized, ps.direction, s, p.stopBufferPoints) : null;
 
   const sellOption = (ps: Pos, s: number, t: number) => {
     const type = ps.direction === 'LONG' ? 'CALL' : 'PUT';

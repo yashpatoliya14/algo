@@ -63,6 +63,7 @@ export function breakEvens(legs: PayoffLeg[], realizedUsd = 0): number[] {
  * Stop level = the break-even on the losing side of the trade:
  *   LONG (bullish)  → the highest break-even below `price` (price falling to it erases the profit)
  *   SHORT (bearish) → the lowest break-even above `price`
+ * `bufferPoints` pushes the stop that many points further away (LONG: lower, SHORT: higher).
  * Null when there is no such break-even (the position cannot lose on that side, or never profits).
  */
 export function breakEvenStop(
@@ -70,12 +71,13 @@ export function breakEvenStop(
   realizedUsd: number,
   direction: 'LONG' | 'SHORT',
   price: number,
+  bufferPoints = 0,
 ): number | null {
   const bes = breakEvens(legs, realizedUsd);
   if (direction === 'LONG') {
     const below = bes.filter((b) => b <= price);
-    return below.length ? below.at(-1)! : null;
+    return below.length ? below.at(-1)! - bufferPoints : null;
   }
   const above = bes.filter((b) => b >= price);
-  return above.length ? above[0]! : null;
+  return above.length ? above[0]! + bufferPoints : null;
 }

@@ -65,7 +65,7 @@ async function main() {
   info(`signal       : Supertrend(${config.ST_ATR_PERIOD},${config.ST_FACTOR}) on ${config.ST_FUTURE_SYMBOL} ${config.ST_TIMEFRAME}`);
   info(
     `trade        : ${config.ST_CONTRACTS}x ${config.ST_FUTURE_SYMBOL} + short ${config.UNDERLYING} option ` +
-      `${config.ST_STRIKE_STEPS ? `${config.ST_STRIKE_STEPS} strike(s) OTM` : 'ATM'}, stop at break-even`,
+      `${config.ST_STRIKE_STEPS ? `${config.ST_STRIKE_STEPS} strike(s) OTM` : 'ATM'}, stop at break-even ± ${config.ST_STOP_BUFFER_POINTS} pts`,
   );
   if (config.hasApiKeys) info(`API key      : ${mask(config.DELTA_API_KEY)}`);
   else warn('No API keys in .env — auth checks will be skipped (paper mode still works).');
@@ -206,13 +206,14 @@ function dryRun(signal: Signal, chain: OptionQuote[], futurePrice: number) {
     0,
     direction,
     futurePrice,
+    config.ST_STOP_BUFFER_POINTS,
   );
   const buf = config.ST_EXCHANGE_STOP_BUFFER_PCT;
   const deltaStop = stop === null ? null : stop * (direction === 'LONG' ? 1 - buf : 1 + buf);
   ok(`${label} (future ${futurePrice})`);
   info(`SELL ${o.symbol.padEnd(22)} bid ${o.bid}  ask ${o.ask}`);
   info(
-    `break-even stop ${stop?.toFixed(1) ?? 'none'}` +
+    `stop ${stop?.toFixed(1) ?? 'none'} (break-even ${direction === 'LONG' ? '−' : '+'} ${config.ST_STOP_BUFFER_POINTS})` +
       (config.ST_EXCHANGE_STOP && deltaStop !== null ? `   Delta stop ≈ ${deltaStop.toFixed(1)}` : ''),
   );
 }

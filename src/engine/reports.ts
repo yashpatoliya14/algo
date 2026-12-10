@@ -29,7 +29,7 @@ export function tradeTotals(trades: CoveredTrade[]): TradeTotals {
 }
 
 const REASON: Record<ExitReason, string> = {
-  STOP_LOSS: 'Stop hit (break-even)',
+  STOP_LOSS: 'Stop hit (break-even ± buffer)',
   EXCHANGE_STOP: 'Delta stop order filled',
   REVERSAL: 'Opposite Supertrend flip',
   MANUAL: 'Closed manually',
@@ -48,8 +48,8 @@ export function startReport(
 ): string {
   const strike = cfg.ST_STRIKE_STEPS === 0 ? 'ATM' : `${cfg.ST_STRIKE_STEPS} OTM`;
   const stop = cfg.ST_EXCHANGE_STOP
-    ? `Break-even + Delta ${(cfg.ST_EXCHANGE_STOP_BUFFER_PCT * 100).toFixed(1)}%`
-    : 'Break-even';
+    ? `Break-even ± ${cfg.ST_STOP_BUFFER_POINTS} pts + Delta ${(cfg.ST_EXCHANGE_STOP_BUFFER_PCT * 100).toFixed(1)}%`
+    : `Break-even ± ${cfg.ST_STOP_BUFFER_POINTS} pts`;
   const position = pos
     ? `📌 Open position restored: <b>${pos.direction}</b> ${esc(pos.future.symbol)}` +
       (pos.option ? ` + ${esc(pos.option.symbol)}` : '')
@@ -89,7 +89,7 @@ export function openedReport(cfg: Config, pos: CoveredPosition, why: string): st
     items.push(['', `@ ${num(o.entryPrice)} · exp ${ist(o.expiry)}`]);
   }
   items.push(['Premium', `$${pos.premiumUsd.toFixed(2)}`]);
-  items.push(['Stop', `${num(pos.stopLevel)} (break-even)`]);
+  items.push(['Stop', `${num(pos.stopLevel)} (break-even ${pos.direction === 'LONG' ? '−' : '+'} ${cfg.ST_STOP_BUFFER_POINTS})`]);
   if (cfg.ST_EXCHANGE_STOP) items.push(['Delta SL', pos.exchangeStop ? num(pos.exchangeStop) : 'not placed — retrying']);
   return [`${icon(pos.direction)} <b>${pos.direction} Opened</b> · ${esc(f.symbol)}`, rows(items), footer(cfg)].join('\n\n');
 }

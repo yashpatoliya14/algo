@@ -1,4 +1,4 @@
-/** npm start — 1H Supertrend: future + short 0DTE option, stop at the payoff break-even. */
+/** npm start — 4H Supertrend: future + short ATM daily option (covered call / put), stop at the payoff break-even ± buffer. */
 import path from 'node:path';
 import { config } from './config/index.js';
 import { createBroker } from './broker/factory.js';
@@ -36,7 +36,7 @@ async function main() {
     `Starting Supertrend(${config.ST_ATR_PERIOD},${config.ST_FACTOR}) ${config.ST_TIMEFRAME} bot | ` +
       `mode ${config.MODE.toUpperCase()} | ${config.ST_CONTRACTS} lot(s) ${config.ST_FUTURE_SYMBOL} + short ${config.UNDERLYING} ` +
       `option ${config.ST_STRIKE_STEPS === 0 ? 'ATM' : `${config.ST_STRIKE_STEPS} strike(s) OTM`}, nearest expiry | ` +
-      `stop at break-even${config.ST_EXCHANGE_STOP ? `, Delta stop ${config.ST_EXCHANGE_STOP_BUFFER_PCT * 100}% beyond` : ''}`,
+      `stop at break-even ± ${config.ST_STOP_BUFFER_POINTS} pts${config.ST_EXCHANGE_STOP ? `, Delta stop ${config.ST_EXCHANGE_STOP_BUFFER_PCT * 100}% beyond` : ''}`,
   );
 
   const store = new JsonStore<SupertrendState>(path.resolve(config.ST_STATE_FILE), EMPTY_SUPERTREND_STATE);

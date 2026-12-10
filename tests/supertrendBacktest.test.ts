@@ -9,6 +9,7 @@ const p: StBacktestParams = {
   tfMs: H,
   useOption: true,
   useBreakEvenStop: true,
+  stopBufferPoints: 0,
   roll: true,
   strikeStep: 200,
   strikeSteps: 1,
