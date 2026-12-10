@@ -98,18 +98,43 @@ async function main() {
     return { ...r, trades, stats: tradeStats(trades) };
   };
   const tp = (v: number) => `${(v * 100).toFixed(0)}%`;
-  const mine = run({});
-  const rows = [
-    row(`YOUR RULES (${base.strikeSteps} OTM, TP ${tp(base.takeProfitPct)}, IV ${base.iv})`, mine),
-    row(`same, IV = realized ${rv.toFixed(2)}`, run({ iv: rv })),
-    ...[0, 1, 2, 3].filter((k) => k !== base.strikeSteps).map((k) => row(`strike ${k} OTM`, run({ strikeSteps: k }))),
-    ...[0, 0.3, 0.7]
-      .filter((v) => v !== base.takeProfitPct)
-      .map((v) => row(v === 0 ? 'no take-profit' : `take-profit ${tp(v)}`, run({ takeProfitPct: v }))),
-    row('no break-even SL', run({ useBreakEvenStop: false })),
-    row('future only, signal exit (baseline)', run({ useOption: false, useBreakEvenStop: false })),
+  /** "My version": every optional rule on, and the whole-trade take-profit replaced by the option harvest. */
+  const MY_RULES: Partial<StBacktestParams> = {
+    takeProfitPct: 0,
+    optionTpPct: 0.5, // buy back the option at −50% of its value, sell a fresh one
+    minMinutesToExpiry: 240, // every option sold has ≥ 4 h left
+    crossAtrMin: 0.25, // close beyond EMA slow by ≥ 0.25 × ATR(14) of the 15m candles
+    ivRvMin: 1.2, // IV ≥ 1.2 × last day's realized volatility
+    cooldownMs: 3_600_000, // 1 h without entries after a stop
+    maxStopsPerDay: 3, // no entries for the rest of the UTC day after 3 stops
+    exitOnTrendFlip: true, // close when the 1h Supertrend turns against the trade
+    stopBufferAtr: 0.25, // stop 0.25 × 1h ATR beyond the break-even
+  };
+  /** Each rule of MY_RULES added alone to the current rules. */
+  const SINGLE: [string, Partial<StBacktestParams>][] = [
+    ['+ option harvest at -50% (no trade TP)', { takeProfitPct: 0, optionTpPct: 0.5 }],
+    ['+ options with >= 4 h to expiry', { minMinutesToExpiry: 240 }],
+    ['+ cross strength >= 0.25 ATR', { crossAtrMin: 0.25 }],
+    ['+ IV >= 1.2 x realized vol', { ivRvMin: 1.2 }],
+    ['+ 1 h cooldown after a stop', { cooldownMs: 3_600_000 }],
+    ['+ max 3 stops a day', { maxStopsPerDay: 3 }],
+    ['+ exit on 1h Supertrend flip', { exitOnTrendFlip: true }],
+    ['+ stop 0.25 ATR beyond break-even', { stopBufferAtr: 0.25 }],
   ];
-  // The same strategy, year by year (a trade counts in the year it was opened).
+
+  const current = run({});
+  const mine = run(MY_RULES);
+  const baseline = { useOption: false, useBreakEvenStop: false };
+  const rows = [
+    row(`CURRENT RULES (${base.strikeSteps} OTM, TP ${tp(base.takeProfitPct)}, IV ${base.iv})`, current),
+    row('MY VERSION (all rules below)', mine),
+    ...SINGLE.map(([name, over]) => row(`current ${name}`, run(over))),
+    row(`current, IV = realized ${rv.toFixed(2)}`, run({ iv: rv })),
+    row(`my version, IV = realized ${rv.toFixed(2)}`, run({ ...MY_RULES, iv: rv })),
+    row('current, no take-profit', run({ takeProfitPct: 0 })),
+    row('future only, signal exit (baseline)', run(baseline)),
+  ];
+  // The same strategies, year by year (a trade counts in the year it was opened).
   const byYear = (r: StBacktestResult) => {
     const years = new Map<number, StTrade[]>();
     for (const t of r.trades) {
@@ -119,9 +144,9 @@ async function main() {
     return [...years].map(([y, trades]) => ({ y, r: { ...r, trades, stats: tradeStats(trades) } }));
   };
   const yearRows = [
-    ...byYear(mine).map(({ y, r }) => row(`${y}: YOUR RULES`, r, '')),
-    ...byYear(run({ takeProfitPct: 0 })).map(({ y, r }) => row(`${y}: no take-profit`, r, '')),
-    ...byYear(run({ useOption: false, useBreakEvenStop: false })).map(({ y, r }) => row(`${y}: future only (baseline)`, r, '')),
+    ...byYear(current).map(({ y, r }) => row(`${y}: 1 CURRENT RULES`, r, '')),
+    ...byYear(mine).map(({ y, r }) => row(`${y}: 2 MY VERSION`, r, '')),
+    ...byYear(run(baseline)).map(({ y, r }) => row(`${y}: 3 future only (baseline)`, r, '')),
   ].sort((a, b) => a.variant.localeCompare(b.variant));
 
   console.log(`P&L in points = USD per 1 BTC of position (× ${qty} BTC for your ${config.ST_CONTRACTS} contract(s)), after fees and bid/ask.`);
@@ -130,20 +155,23 @@ async function main() {
   console.log('\nBy year:');
   console.table(yearRows);
   console.log(
-    `Assumptions: options priced with Black-Scholes at a constant IV; strikes every ${base.strikeStep}; daily expiry ` +
+    `Assumptions: options priced with Black-Scholes at a constant IV (so the IV filter = skip when the last day's ` +
+      `realized vol is above IV / 1.2); strikes every ${base.strikeStep}; daily expiry ` +
       `${config.EXPIRY_TIME_UTC} UTC; ±${base.halfSpreadPct * 100}% option bid/ask; fees ${base.futFeePct * 100}% (future) and ` +
       `${base.optFeePct * 100}% of notional (option) per side.\n`,
   );
 
-  const out = path.resolve('data/supertrend-backtest-trades.csv');
-  fs.mkdirSync(path.dirname(out), { recursive: true });
   const header = 'direction,entryTime,exitTime,entryPrice,exitPrice,stopAtEntry,rolls,premiumUsd,feesUsd,reason,pnlUsd';
-  const lines = mine.trades.map((t) =>
-    [t.direction, new Date(t.entryTime).toISOString(), new Date(t.exitTime).toISOString(), t.entryPrice, t.exitPrice,
-     t.stopAtEntry?.toFixed(1) ?? '', t.rolls, t.premiumUsd.toFixed(4), t.feesUsd.toFixed(4), t.reason, t.pnlUsd.toFixed(4)].join(','),
-  );
-  fs.writeFileSync(out, [header, ...lines].join('\n'));
-  console.log(`Trades for YOUR RULES written to ${out}`);
+  for (const [file, r] of [['supertrend-backtest-trades.csv', current], ['supertrend-backtest-trades-my-version.csv', mine]] as const) {
+    const out = path.resolve('data', file);
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    const lines = r.trades.map((t) =>
+      [t.direction, new Date(t.entryTime).toISOString(), new Date(t.exitTime).toISOString(), t.entryPrice, t.exitPrice,
+       t.stopAtEntry?.toFixed(1) ?? '', t.rolls, t.premiumUsd.toFixed(4), t.feesUsd.toFixed(4), t.reason, t.pnlUsd.toFixed(4)].join(','),
+    );
+    fs.writeFileSync(out, [header, ...lines].join('\n'));
+    console.log(`Trades written to ${out}`);
+  }
 }
 
 main().catch((err) => {

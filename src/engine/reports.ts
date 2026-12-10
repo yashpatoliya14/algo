@@ -44,6 +44,7 @@ const REASON: Record<ExitReason, string> = {
   STOP_LOSS: 'Stop hit (break-even)',
   EXCHANGE_STOP: 'Delta stop order filled',
   TAKE_PROFIT: 'Target hit (share of max profit)',
+  TREND_FLIP: 'Supertrend turned against it',
   REVERSAL: 'Opposite signal',
   MANUAL: 'Closed manually',
 };

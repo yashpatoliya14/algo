@@ -44,7 +44,7 @@ On the VPS, change settings by committing `settings.ts` and deploying: `deploy.s
 | `npm run test:connection` | **Health check:** config, Delta API, clock, candles + Supertrend, option chain + dry-run trades, API keys | No |
 | `npm run test:telegram` | Checks the bot token, finds your chat ID if missing, sends one test message | No |
 | `npm run test:stop-order` | **Testnet only** (`DELTA_ENV=testnet MODE=live`): places, reads, edits and cancels the exchange stop | Testnet only |
-| `npm run backtest` | Backtests the strategy and compares variants, for the whole period and **by year**; writes `data/supertrend-backtest-trades.csv`. `BT_FROM=2025-01-01 npm run backtest` = from 1 Jan 2025 to now | No |
+| `npm run backtest` | Backtests the current rules against a proposed version (option harvest, stricter entries, trend exit, stop buffer, daily stop limit) and each of its rules alone, for the whole period and **by year**; writes `data/supertrend-backtest-trades.csv` and `…-my-version.csv`. `BT_FROM=2025-01-01 npm run backtest` = from 1 Jan 2025 to now | No |
 | `npm start` | Runs the bot (`MODE` from `.env`; paper = simulated fills on real quotes) | Only in `MODE=live` |
 
 A safe paper trial on your PC that doesn't touch the real state file:

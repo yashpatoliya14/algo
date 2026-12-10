@@ -1,5 +1,5 @@
 import { ema } from '../indicators/ema.js';
-import { supertrend, type Trend } from '../indicators/supertrend.js';
+import { atr, supertrend, type Trend } from '../indicators/supertrend.js';
 import { breakEvenStop, maxProfit, payoffAt, type PayoffLeg } from '../strategy/payoff.js';
 import { entrySignal } from '../strategy/supertrendSignal.js';
 import type { Candle, CoveredDirection, ExitReason } from '../types.js';
@@ -37,6 +37,23 @@ export interface StBacktestParams {
   expiryHourUtc: number;
   /** Units of underlying traded (contracts × contract value). */
   qty: number;
+
+  // ── Optional rules ("my version"); each is off when left out ──
+  /** Option harvest: when the short option's mid falls to (1 − x) of its sale price, buy it back and sell a
+   *  fresh one (next expiry with minMinutesToExpiry left). The future stays. 0 = off. */
+  optionTpPct?: number;
+  /** Entry only if the close is beyond the slow EMA by ≥ x × ATR(14) of the entry timeframe. 0 = off. */
+  crossAtrMin?: number;
+  /** Entry only if IV ≥ x × realized volatility of the last day of entry candles (IV is the constant `iv`). 0 = off. */
+  ivRvMin?: number;
+  /** After a stop, ignore entry signals for this long (ms). 0 = off. */
+  cooldownMs?: number;
+  /** No new entries for the rest of the UTC day after this many stops that day. 0 = off. */
+  maxStopsPerDay?: number;
+  /** Close when the trend-timeframe Supertrend turns against the position. */
+  exitOnTrendFlip?: boolean;
+  /** Stop beyond the break-even by x × ATR of the trend timeframe (the Supertrend's ATR). 0 = exactly at break-even. */
+  stopBufferAtr?: number;
 }
 
 export interface StTrade {
@@ -100,17 +117,46 @@ export function nextExpiry(t: number, hourUtc: number, minMs: number): number {
   return e;
 }
 
-/** For each entry candle, the Supertrend direction of the last trend candle CLOSED at or before its close. */
-export function trendAtEntry(entry: Candle[], trendCandles: Candle[], p: StBacktestParams): (Trend | null)[] {
+/**
+ * For each entry candle, the last trend candle CLOSED at or before its close: its Supertrend direction and its
+ * ATR (the Supertrend's ATR period).
+ */
+export function trendInfoAtEntry(
+  entry: Candle[],
+  trendCandles: Candle[],
+  p: StBacktestParams,
+): { trend: (Trend | null)[]; atr: number[] } {
   const st = supertrend(trendCandles, p.atrPeriod, p.factor);
-  const out: (Trend | null)[] = [];
+  const a = atr(trendCandles, p.atrPeriod);
+  const trend: (Trend | null)[] = [];
+  const atrs: number[] = [];
   let j = -1;
   for (const bar of entry) {
     const closeMs = bar.time * 1000 + p.entryTfMs;
     while (j + 1 < trendCandles.length && trendCandles[j + 1]!.time * 1000 + p.trendTfMs <= closeMs) j++;
-    out.push(j >= 0 ? (st.trend[j] ?? null) : null);
+    trend.push(j >= 0 ? (st.trend[j] ?? null) : null);
+    atrs.push(j >= 0 ? (a[j] ?? NaN) : NaN);
   }
-  return out;
+  return { trend, atr: atrs };
+}
+
+/** For each entry candle, the Supertrend direction of the last trend candle CLOSED at or before its close. */
+export function trendAtEntry(entry: Candle[], trendCandles: Candle[], p: StBacktestParams): (Trend | null)[] {
+  return trendInfoAtEntry(entry, trendCandles, p).trend;
+}
+
+/** Annualised volatility of the `n` close-to-close log returns ending at index `i`. NaN when there is too little history. */
+export function rollingVol(closes: number[], i: number, n: number, tfMs: number): number {
+  if (i < n) return NaN;
+  let sum = 0, sq = 0;
+  for (let k = i - n + 1; k <= i; k++) {
+    const r = Math.log(closes[k]! / closes[k - 1]!);
+    sum += r;
+    sq += r * r;
+  }
+  const mean = sum / n;
+  const variance = (sq - n * mean * mean) / (n - 1);
+  return Math.sqrt(Math.max(variance, 0) * (YEAR_MS / tfMs));
 }
 
 /**
@@ -124,8 +170,21 @@ export function trendAtEntry(entry: Candle[], trendCandles: Candle[], p: StBackt
  * the candle high/low (stop first, the conservative order); a gap through either fills at the candle open.
  */
 export function runSupertrendBacktest(entry: Candle[], trendCandles: Candle[], p: StBacktestParams): StBacktestResult {
-  const trend = trendAtEntry(entry, trendCandles, p);
+  const { trend, atr: trendAtr } = trendInfoAtEntry(entry, trendCandles, p);
+  const entryAtr = atr(entry, 14);
   const closes = entry.map((c) => c.close);
+  const volBars = Math.max(2, Math.round(DAY_MS / p.entryTfMs)); // one day of entry candles
+  const optTp = p.optionTpPct ?? 0;
+  const stopBuf = p.stopBufferAtr ?? 0;
+  let cooldownUntil = 0;
+  const stopsByDay = new Map<number, number>();
+  /** Bookkeeping for the daily stop limit and the cooldown. */
+  const onClosed = (reason: ExitReason, t: number) => {
+    if (reason !== 'STOP_LOSS') return;
+    cooldownUntil = t + (p.cooldownMs ?? 0);
+    const day = Math.floor(t / DAY_MS);
+    stopsByDay.set(day, (stopsByDay.get(day) ?? 0) + 1);
+  };
   const fast = ema(closes, p.emaFast);
   const slow = ema(closes, p.emaSlow);
   const trades: StTrade[] = [];
@@ -146,9 +205,15 @@ export function runSupertrendBacktest(entry: Candle[], trendCandles: Candle[], p
     if (ps.option) out.push({ kind: ps.option.type, side: 'SELL', price: ps.option.premium, strike: ps.option.strike, qty: q });
     return out;
   };
-  const stopOf = (ps: Pos, s: number) =>
-    // Fees are left out of the break-even, as in the live bot (it does not know them).
-    p.useBreakEvenStop ? breakEvenStop(legs(ps), ps.realized, ps.direction, s) : null;
+  /** Break-even on the losing side (fees left out, as in the live bot), pushed out by stopBuf × trend ATR at bar i. */
+  const stopOf = (ps: Pos, s: number, i: number) => {
+    if (!p.useBreakEvenStop) return null;
+    const be = breakEvenStop(legs(ps), ps.realized, ps.direction, s);
+    if (be === null || !stopBuf) return be;
+    const a = trendAtr[i]!;
+    if (Number.isNaN(a)) return be;
+    return ps.direction === 'LONG' ? be - stopBuf * a : be + stopBuf * a;
+  };
   /** Take-profit in USD, as in the live bot: share of the max expiry payoff; null = none (no option). */
   const targetOf = (ps: Pos) => {
     if (p.takeProfitPct <= 0 || !ps.option) return null;
@@ -182,6 +247,7 @@ export function runSupertrendBacktest(entry: Candle[], trendCandles: Candle[], p
   };
 
   const close = (ps: Pos, s: number, t: number, reason: ExitReason) => {
+    onClosed(reason, t);
     buyBack(ps, s, t);
     ps.feesUsd += futFee(s);
     const fut = (ps.direction === 'LONG' ? s - ps.entryPrice : ps.entryPrice - s) * q;
@@ -200,7 +266,7 @@ export function runSupertrendBacktest(entry: Candle[], trendCandles: Candle[], p
     });
   };
 
-  const open = (direction: CoveredDirection, s: number, t: number): Pos => {
+  const open = (direction: CoveredDirection, s: number, t: number, i: number): Pos => {
     const ps: Pos = {
       direction,
       entryTime: t,
@@ -214,7 +280,7 @@ export function runSupertrendBacktest(entry: Candle[], trendCandles: Candle[], p
       stopAtEntry: null,
     };
     if (p.useOption) sellOption(ps, s, t);
-    ps.stop = stopOf(ps, s);
+    ps.stop = stopOf(ps, s, i);
     ps.stopAtEntry = ps.stop;
     return ps;
   };
@@ -263,7 +329,7 @@ export function runSupertrendBacktest(entry: Candle[], trendCandles: Candle[], p
           sellOption(pos, bar.close, t);
           pos.rolls++;
         }
-        pos.stop = stopOf(pos, bar.close);
+        pos.stop = stopOf(pos, bar.close, i);
         if (p.useBreakEvenStop && (pos.stop === null || (long ? bar.close <= pos.stop : bar.close >= pos.stop))) {
           close(pos, bar.close, t, 'STOP_LOSS');
           pos = null;
@@ -271,19 +337,41 @@ export function runSupertrendBacktest(entry: Candle[], trendCandles: Candle[], p
       }
     }
 
-    // 4. Entry signal on this candle's close: EMA cross in the direction of the Supertrend.
+    // 4. Option harvest: the short option lost optTp of its value → buy it back, sell a fresh one (future stays).
+    if (pos?.option && optTp > 0 && optMid(pos.option, bar.close, t) <= (1 - optTp) * pos.option.premium) {
+      buyBack(pos, bar.close, t);
+      sellOption(pos, bar.close, t);
+      pos.rolls++;
+      pos.stop = stopOf(pos, bar.close, i);
+    }
+
+    // 5. Trend exit: the trend-timeframe Supertrend now points against the position.
+    const tr = trend[i] ?? null;
+    if (pos && p.exitOnTrendFlip && tr && tr !== (pos.direction === 'LONG' ? 'UP' : 'DOWN')) {
+      close(pos, bar.close, t, 'TREND_FLIP');
+      pos = null;
+    }
+
+    // 6. Entry signal on this candle's close: EMA cross in the direction of the Supertrend.
     const f0 = fast[i - 1]!, s0 = slow[i - 1]!, f1 = fast[i]!, s1 = slow[i]!;
     if ([f0, s0, f1, s1].some(Number.isNaN)) continue;
     const cross: Trend | null = f0 <= s0 && f1 > s1 ? 'UP' : f0 >= s0 && f1 < s1 ? 'DOWN' : null;
-    const signal = entrySignal(cross, trend[i] ?? null);
+    const signal = entrySignal(cross, tr);
     if (!signal) continue;
     signals++;
     const direction: CoveredDirection = signal === 'BUY' ? 'LONG' : 'SHORT';
-    if (pos && pos.direction !== direction) {
+    if (pos?.direction === direction) continue;
+    // Entry filters (optional rules). They also block a reversal: the open position is then kept.
+    const sign = direction === 'LONG' ? 1 : -1;
+    if (p.crossAtrMin && !(sign * (bar.close - s1) >= p.crossAtrMin * entryAtr[i]!)) continue;
+    if (p.ivRvMin && !(p.iv >= p.ivRvMin * rollingVol(closes, i, volBars, p.entryTfMs))) continue;
+    if (p.cooldownMs && t < cooldownUntil) continue;
+    if (p.maxStopsPerDay && (stopsByDay.get(Math.floor(t / DAY_MS)) ?? 0) >= p.maxStopsPerDay) continue;
+    if (pos) {
       close(pos, bar.close, t, 'REVERSAL');
       pos = null;
     }
-    if (!pos) pos = open(direction, bar.close, t);
+    pos = open(direction, bar.close, t, i);
   }
 
   if (pos) {
