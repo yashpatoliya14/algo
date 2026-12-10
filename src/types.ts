@@ -73,6 +73,17 @@ export interface OrderStatus {
   avgPrice: number;
 }
 
+/** A stop order still resting on the exchange (not triggered yet). */
+export interface OpenStopOrder {
+  orderId: string;
+  /** The client id the bot gave it (st-stop-…); empty for orders placed by hand. */
+  clientOrderId: string;
+  productId: number;
+  side: Side;
+  size: number;
+  stopPrice: number;
+}
+
 export interface OrderResult {
   orderId: string;
   filledSize: number;

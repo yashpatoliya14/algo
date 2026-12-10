@@ -28,6 +28,8 @@ import { LegFillError, type Fill, type LegSpec, type OrderExecutor } from './Ord
 import { closedReport, openedReport, tradeTotals, type PositionSnapshot } from './reports.js';
 
 const KILL_SWITCH_FILE = 'KILL_SWITCH';
+/** Client order id prefix of the bot's stop orders on Delta: how it recognises its own. */
+const STOP_CLIENT_PREFIX = 'st-stop-';
 /** After a failed roll, how long to wait before trying to sell an option again. */
 const RESELL_RETRY_MS = 5 * 60_000;
 /** After a failed exchange-stop placement, how long to wait before trying again. */
@@ -507,6 +509,7 @@ export class CoveredPositionManager {
       this.state.trades.push(trade);
       this.state.position = null;
       this.save();
+      await this.removeLeftoverStops();
       await this.notify.report(
         closedReport(this.cfg, trade, tradeTotals(this.state.trades)),
         `CLOSED ${pos.direction} (${reason}) | future ${f.entryPrice} → ${futureExit}, ` +
@@ -594,7 +597,7 @@ export class CoveredPositionManager {
         size: f.size,
         stopPrice,
         trigger: this.cfg.ST_EXCHANGE_STOP_TRIGGER,
-        clientOrderId: `st-stop-${Date.now()}`,
+        clientOrderId: `${STOP_CLIENT_PREFIX}${Date.now()}`,
       });
       pos.stopOrderId = st.orderId;
       pos.exchangeStop = stopPrice;
@@ -636,6 +639,32 @@ export class CoveredPositionManager {
       pos.exchangeStop = null;
       this.save();
       await this.placeExchangeStop(pos);
+    }
+  }
+
+  /**
+   * Cancels every stop order the bot placed on the future (client id st-stop-…, or paper-stop-…) except
+   * the open position's own stop. Leftovers come from a crash between placing and saving a stop, or from
+   * a wiped state file; being reduce-only they cannot open a trade, but they could close the NEXT one at
+   * an old price. Stop orders placed by hand are left alone. Never throws: a failure is only reported.
+   */
+  async removeLeftoverStops(): Promise<number> {
+    const keep = this.state.position?.stopOrderId ?? null;
+    try {
+      const productId = this.state.position?.future.productId ?? (await this.broker.getProduct(this.cfg.ST_FUTURE_SYMBOL)).id;
+      const mine = (await this.broker.getOpenStopOrders(productId)).filter(
+        (o) => o.orderId !== keep && (o.clientOrderId.startsWith(STOP_CLIENT_PREFIX) || o.orderId.startsWith('paper-stop-')),
+      );
+      for (const o of mine) {
+        await this.broker.cancelOrder(o.productId, o.orderId);
+        await this.notify.info(`Leftover stop order ${o.orderId} (${o.side} ${o.size}x @ ${o.stopPrice}) cancelled on Delta.`);
+      }
+      return mine.length;
+    } catch (err) {
+      await this.notify.warn(
+        `Could not check Delta for leftover stop orders: ${(err as Error).message}. Check open orders on ${this.cfg.ST_FUTURE_SYMBOL}.`,
+      );
+      return 0;
     }
   }
 
@@ -683,6 +712,7 @@ export class CoveredPositionManager {
       return 'halted';
     }
     await this.notify.info(`Startup check OK: exchange matches the bot (${pos ? `${pos.direction} open` : 'flat'}).`);
+    await this.removeLeftoverStops();
     return 'ok';
   }
 

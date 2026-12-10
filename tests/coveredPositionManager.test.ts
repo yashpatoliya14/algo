@@ -75,6 +75,7 @@ class FakeMarket implements IBroker {
   editStopOrder = this.placeOrder;
   cancelOrder = this.placeOrder;
   getOrder = this.placeOrder;
+  getOpenStopOrders = this.placeOrder;
   async getPositions() {
     return [];
   }
@@ -359,5 +360,63 @@ describe('CoveredPositionManager (paper fills on a fake market)', () => {
       expect(pm.position!.stopOrderId).not.toBe(first);
       expect((await paper.getOrder(pm.position!.stopOrderId!)).state).toBe('pending');
     });
+
+    const pendingStops = () => paper.getOpenStopOrders(27);
+
+    it('STOP_LOSS close leaves no stop order on the exchange', async () => {
+      await pm.onSignal('BUY', 0);
+      expect(await pendingStops()).toHaveLength(1);
+      market.spot = pm.position!.stopLevel! - 1;
+      expect(await pm.checkExits()).toBe('STOP_LOSS');
+      expect(await pendingStops()).toEqual([]);
+    });
+
+    it('reversal leaves exactly one stop: the new position\'s', async () => {
+      await pm.onSignal('BUY', 0);
+      await pm.onSignal('SELL', 1);
+      const stops = await pendingStops();
+      expect(stops).toHaveLength(1);
+      expect(stops[0]!.orderId).toBe(pm.position!.stopOrderId);
+      expect(stops[0]!.side).toBe('BUY'); // protects the short future
+    });
+
+    it('closing with the exchange stop already gone (fired) still leaves nothing behind', async () => {
+      await pm.onSignal('SELL', 0);
+      market.spot = pm.position!.exchangeStop! + 10;
+      await pm.syncExchangeStop();
+      expect(pm.position).toBeNull();
+      expect(await pendingStops()).toEqual([]);
+      expect(await paper.getPositions()).toEqual([]);
+    });
+
+    it('startup: leftover bot stops (crash, wiped state) are cancelled, the open position\'s own stop is kept', async () => {
+      await pm.onSignal('BUY', 0);
+      const own = pm.position!.stopOrderId!;
+      const orphan = await paper.placeStopOrder({
+        symbol: 'BTCUSD', productId: 27, side: 'SELL', size: 2, stopPrice: 40_000, trigger: 'mark_price', clientOrderId: 'st-stop-1',
+      });
+      expect(await pm.reconcile()).toBe('ok');
+      const left = (await pendingStops()).map((o) => o.orderId);
+      expect(left).toEqual([own]);
+      expect((await paper.getOrder(orphan.orderId)).state).toBe('cancelled');
+    });
+
+    it('flat with a leftover stop: startup cancels it', async () => {
+      await paper.placeStopOrder({
+        symbol: 'BTCUSD', productId: 27, side: 'SELL', size: 1, stopPrice: 40_000, trigger: 'mark_price', clientOrderId: 'st-stop-2',
+      });
+      expect(await pm.reconcile()).toBe('ok');
+      expect(await pendingStops()).toEqual([]);
+    });
+  });
+
+  it('ST_STOP_BUFFER_POINTS = 100: stop 100 below the break-even (long), 100 above (short)', async () => {
+    (cfg as { ST_STOP_BUFFER_POINTS: number }).ST_STOP_BUFFER_POINTS = 100;
+    await pm.onSignal('BUY', 0);
+    const long = pm.position!;
+    expect(long.stopLevel).toBeCloseTo(long.future.entryPrice - long.option!.entryPrice - 100);
+    await pm.onSignal('SELL', 1);
+    const short = pm.position!;
+    expect(short.stopLevel).toBeCloseTo(short.future.entryPrice + short.option!.entryPrice + 100);
   });
 });

@@ -12,7 +12,7 @@ On every closed **4H candle** the bot checks the Supertrend (10, 3) of the BTCUS
 | 10 min before the option expires | Buy it back, sell the next day's ATM option, move the stop to the new break-even ± 100 |
 
 Lots come from `LOTS` in `.env` (1 lot = 0.001 BTC); the option lots always match the future.
-A stop-market order also rests **on Delta** a little beyond the bot's stop, so the future is protected even when the bot or VPS is down.
+A stop-market order also rests **on Delta** a little beyond the bot's stop, so the future is protected even when the bot or VPS is down. It is cancelled whenever the trade closes, and at every start the bot cancels any of its own stop orders left on Delta (stop orders you placed by hand are not touched).
 Telegram gets a start message, every open and close, a status report every 4 hours, and alerts.
 
 ## Backtest (`npm run backtest`)
@@ -73,6 +73,7 @@ On the VPS, change settings by committing `settings.ts` and deploying: `deploy.s
 | `npm run test:telegram` | Checks the bot token, finds your chat ID if missing, sends one test message | No |
 | `npm run test:stop-order` | **Testnet only** (`DELTA_ENV=testnet MODE=live`): places, reads, edits and cancels the exchange stop | Testnet only |
 | `npm run backtest` | Backtests the strategy and compares variants; writes `data/supertrend-backtest-trades.csv` | No |
+| `npm run reset:state` | Clears the stored trades and position (moved to `data/archive/`). Refuses while a position is open in the state or on Delta. Stop the bot first | No |
 | `npm start` | Runs the bot (`MODE` from settings.ts or `.env`; paper = simulated fills on real quotes) | Only in `MODE=live` |
 
 A safe paper trial on your PC that doesn't touch the real state file:

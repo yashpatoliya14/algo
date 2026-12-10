@@ -10,6 +10,7 @@ import type {
   ProductInfo,
   Quote,
   StopOrderRequest,
+  OpenStopOrder,
 } from '../../types.js';
 import { parseDdMmYy, timeframeMs } from '../../utils/time.js';
 import { DeltaClient } from './DeltaClient.js';
@@ -186,6 +187,24 @@ export class DeltaBroker implements IBroker {
   async getOrder(orderId: string): Promise<OrderStatus> {
     const { result } = await this.client.get<any>(`/v2/orders/${encodeURIComponent(orderId)}`, undefined, true);
     return this.toStatus(result);
+  }
+
+  async getOpenStopOrders(productId: number): Promise<OpenStopOrder[]> {
+    const { result } = await this.client.get<any[]>(
+      '/v2/orders',
+      { product_ids: String(productId), states: 'open,pending' },
+      true,
+    );
+    return (result ?? [])
+      .filter((o) => o?.stop_order_type && num(o?.product_id) === productId)
+      .map((o) => ({
+        orderId: String(o.id),
+        clientOrderId: String(o.client_order_id ?? ''),
+        productId: num(o.product_id),
+        side: String(o.side).toLowerCase() === 'buy' ? ('BUY' as const) : ('SELL' as const),
+        size: num(o.unfilled_size ?? o.size),
+        stopPrice: num(o.stop_price),
+      }));
   }
 
   async getPositions(): Promise<BrokerPosition[]> {

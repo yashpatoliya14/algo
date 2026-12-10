@@ -12,6 +12,7 @@ import type {
   ProductInfo,
   Quote,
   StopOrderRequest,
+  OpenStopOrder,
 } from '../types.js';
 
 interface PaperStop extends StopOrderRequest {
@@ -113,6 +114,19 @@ export class PaperBroker implements IBroker {
     (this.book.stops ??= {})[orderId] = { ...req, status };
     this.save();
     return { ...status };
+  }
+
+  async getOpenStopOrders(productId: number): Promise<OpenStopOrder[]> {
+    return Object.values(this.book.stops ?? {})
+      .filter((s) => s.status.state === 'pending' && s.productId === productId)
+      .map((s) => ({
+        orderId: s.status.orderId,
+        clientOrderId: s.clientOrderId ?? '',
+        productId: s.productId,
+        side: s.side,
+        size: s.size,
+        stopPrice: s.stopPrice,
+      }));
   }
 
   async editStopOrder(_productId: number, orderId: string, size: number, stopPrice: number): Promise<OrderStatus> {

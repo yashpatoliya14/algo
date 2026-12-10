@@ -6,6 +6,7 @@ import type {
   OrderRequest,
   OrderResult,
   OrderStatus,
+  OpenStopOrder,
   ProductInfo,
   Quote,
   StopOrderRequest,
@@ -36,6 +37,8 @@ export interface IBroker {
   editStopOrder(productId: number, orderId: string, size: number, stopPrice: number): Promise<OrderStatus>;
   cancelOrder(productId: number, orderId: string): Promise<void>;
   getOrder(orderId: string): Promise<OrderStatus>;
+  /** Stop orders of this product still waiting for their trigger. */
+  getOpenStopOrders(productId: number): Promise<OpenStopOrder[]>;
   getPositions(): Promise<BrokerPosition[]>;
   getBalances(): Promise<Balance[]>;
 }
